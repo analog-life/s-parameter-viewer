@@ -1,0 +1,5 @@
+! Analog Tools Touchstone parser fixture
+! Frequency: GHz; S parameters; magnitude/angle; reference: 50 ohm
+# GHz S MA R 50
+1.0 0.10 10 0.90 -20 0.90 -20 0.10 10
+2.0 0.20 15 0.80 -30 0.80 -30 0.20 15

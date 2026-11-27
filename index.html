@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      name="description"
+      content="独立、本地的 S 参数文件阅读器，提供桌面式菜单、工具栏和 Touchstone 曲线视图。"
+    />
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem("at-theme");
+          if (theme === "dark" || theme === "light") {
+            document.documentElement.dataset.theme = theme;
+            document.documentElement.dataset.effectiveTheme = theme;
+          }
+        } catch (error) {
+          // 存储不可用时跟随系统主题。
+        }
+      })();
+    </script>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <title>S 参数文件阅读器</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import twoPort from "../../../tests/fixtures/two-port.s2p?raw";
+import threePort from "../../../tests/fixtures/three-port.s3p?raw";
+import fourPort from "../../../tests/fixtures/four-port.s4p?raw";
+import tooMany from "../../../tests/fixtures/too-many.s17p?raw";
+import { parseTouchstone } from "./parser";
+
+const fixtures: Record<string, string> = {
+  "two-port.s2p": twoPort,
+  "three-port.s3p": threePort,
+  "four-port.s4p": fourPort,
+  "too-many.s17p": tooMany,
+};
+
+function fixture(name: string): string {
+  return fixtures[name];
+}
+
+describe("parseTouchstone", () => {
+  it("按 Touchstone 两端口顺序解析 MA 数据", () => {
+    const data = parseTouchstone("two-port.s2p", fixture("two-port.s2p"));
+    expect(data.portCount).toBe(2);
+    expect(data.referenceResistance).toBe(50);
+    expect(data.frequencyUnit).toBe("GHz");
+    expect(data.format).toBe("MA");
+    expect(data.pointCount).toBe(2);
+    expect(data.traces.map((trace) => trace.id)).toEqual(["S11", "S12", "S21", "S22"]);
+    expect(data.traces[0].points[0].frequency).toBe(1e9);
+    expect(data.traces[1].points[0].real).toBeCloseTo(0.9 * Math.cos(-20 * Math.PI / 180));
+    expect(data.traces[1].points[0].imag).toBeCloseTo(0.9 * Math.sin(-20 * Math.PI / 180));
+    expect(data.traces[2].points[0]).toEqual(data.traces[1].points[0]);
+  });
+
+  it("按行主序解析三端口 RI 数据", () => {
+    const data = parseTouchstone("THREE-PORT.S3P", fixture("three-port.s3p"));
+    expect(data.traces).toHaveLength(9);
+    expect(data.pointCount).toBe(2);
+    expect(data.traces.map((trace) => trace.id)).toEqual([
+      "S11", "S12", "S13", "S21", "S22", "S23", "S31", "S32", "S33",
+    ]);
+    expect(data.traces[2].points[0]).toEqual({ frequency: 100e6, real: 0.3, imag: 0.03 });
+    expect(data.traces[5].points[1]).toEqual({ frequency: 200e6, real: 0.61, imag: 0.061 });
+    expect(data.traces[8].points[0]).toEqual({ frequency: 100e6, real: 0.9, imag: 0.09 });
+  });
+
+  it("解析四端口 DB 数据并转换为复数", () => {
+    const data = parseTouchstone("four-port.s4p", fixture("four-port.s4p"));
+    expect(data.traces).toHaveLength(16);
+    expect(data.referenceResistance).toBe(75);
+    expect(data.pointCount).toBe(2);
+    expect(data.traces[3].points[0].real).toBeCloseTo(0);
+    expect(data.traces[3].points[0].imag).toBeCloseTo(-(10 ** (-40 / 20)));
+    expect(data.traces[4].points[0].real).toBeCloseTo(10 ** (-6 / 20) * Math.cos(Math.PI / 6));
+    expect(data.traces[11].id).toBe("S34");
+    expect(data.traces[11].points[0].real).toBeCloseTo(0);
+    expect(data.traces[11].points[0].imag).toBeCloseTo(-(10 ** (-36 / 20)));
+    expect(data.traces[15].id).toBe("S44");
+    expect(data.traces[15].points[0].imag).toBeCloseTo(10 ** (-42 / 20) * Math.sin(315 * Math.PI / 180));
+  });
+
+  it("使用默认选项并忽略整行与行尾注释", () => {
+    const data = parseTouchstone("default.s1p", "! comment\n1 2 0 ! trailing comment\n");
+    expect(data.frequencyUnit).toBe("GHz");
+    expect(data.format).toBe("MA");
+    expect(data.referenceResistance).toBe(50);
+    expect(data.traces[0].points[0]).toEqual({ frequency: 1e9, real: 2, imag: 0 });
+  });
+
+  it("拒绝超过 16 端口、通用扩展名与 Touchstone 2.0", () => {
+    expect(() => parseTouchstone("too-many.s17p", fixture("too-many.s17p"))).toThrow(/最多支持 16 端口/);
+    expect(() => parseTouchstone("network.snp", "# GHz S MA R 50\n")).toThrow(/无法确定端口数/);
+    expect(() => parseTouchstone("network.s2p", "[Version] 2.0\n")).toThrow(/仅支持 Touchstone 1\.x/);
+  });
+
+  it("拒绝非法数字、不完整记录和非递增频率", () => {
+    expect(() => parseTouchstone("bad.s1p", "1 nope 0\n")).toThrow(/无法识别数据/);
+    expect(() => parseTouchstone("bad.s2p", "1 1 0 1 0\n")).toThrow(/数据不完整/);
+    expect(() => parseTouchstone("bad.s1p", "1 1 0\n1 1 0\n")).toThrow(/不能重复/);
+    expect(() => parseTouchstone("bad.s1p", "# GHz Y MA R 50\n1 1 0\n")).toThrow(/仅支持 S 参数/);
+  });
+});
