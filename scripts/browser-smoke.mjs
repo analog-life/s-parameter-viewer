@@ -77,6 +77,30 @@ async function yAxisLabels(chartId) {
   return page.locator(`#chart-${chartId} svg [data-y-tick]`).allTextContents();
 }
 
+async function tracePointClient(traceId, fraction = 0.45) {
+  const point = await page.locator(`#chart-0 path[data-trace-path="${traceId}"]`).evaluate((path, position) => {
+    const svg = path.ownerSVGElement;
+    const bounds = svg.getBoundingClientRect();
+    const viewBox = svg.getAttribute("viewBox").split(" ").map(Number);
+    const length = path.getTotalLength();
+    const point = path.getPointAtLength(length * position);
+    return {
+      x: bounds.x + point.x * bounds.width / viewBox[2],
+      y: bounds.y + point.y * bounds.height / viewBox[3],
+    };
+  }, fraction);
+  assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y));
+  return point;
+}
+
+async function markerFrequency(id) {
+  return Number(await page.locator(`#chart-0 [data-marker-id="${id}"]`).getAttribute("data-frequency"));
+}
+
+async function verticalFrequency(id = 1) {
+  return Number(await page.locator(`#chart-0 [data-vertical-line][data-ruler-id="${id}"]`).getAttribute("data-frequency"));
+}
+
 async function openFixture(name) {
   const fileChooserPromise = page.waitForEvent("filechooser");
   await page.locator('.tool-button[data-action="open"]').click();
@@ -206,6 +230,22 @@ try {
   await page.locator('[data-select-plot="1"]').click();
   assert.equal(await page.locator('[data-plot-index="1"].subplot').getAttribute("data-selected"), "true");
   assert.match(await page.locator("#active-plot-label").textContent(), /子图 2/);
+  const linearDbPath = await page.locator('#chart-1 path[data-trace-path="S12"]').getAttribute("d");
+  assert.deepEqual(await page.locator("#chart-1 [data-x-tick]").allTextContents(), ["500 MHz", "1.00 GHz", "1.50 GHz"]);
+  await selectMode("xy-logdb");
+  assert.equal(await page.locator('#chart-1 path[data-quantity="db"]').count(), 1);
+  assert.match(await page.locator('[data-mode-label="1"]').textContent(), /LogdB/);
+  assert.notEqual(await page.locator('#chart-1 path[data-trace-path="S12"]').getAttribute("d"), linearDbPath);
+  assert.deepEqual(await page.locator("#chart-1 [data-x-tick]").allTextContents(), ["10M", "100M", "1G"]);
+  assert.equal(await page.locator('#chart-1 .axis-endpoint[data-axis="frequency"][data-bound="min"]').textContent(), "1M");
+  assert.equal(await page.locator('#chart-1 .axis-endpoint[data-axis="frequency"][data-bound="max"]').textContent(), "2G");
+  const logDbRange = await page.locator("#range-label").textContent();
+  await page.locator('.tool-button[data-action="zoom-in"]').click();
+  assert.notEqual(await page.locator("#range-label").textContent(), logDbRange);
+  await page.locator('.tool-button[data-action="fit"]').click();
+  assert.equal(await page.locator("#range-label").textContent(), logDbRange);
+  await screenshot("xy-logdb");
+
   await selectMode("xy-complex");
   assert.equal(await page.locator('#chart-1 path[data-quantity="real"]').count(), 1);
   assert.equal(await page.locator('#chart-1 path[data-quantity="imag"]').count(), 1);
@@ -222,12 +262,21 @@ try {
   await selectMode("smith");
   assert.equal(await page.locator('#chart-1 path[data-trace-path="S12"]').count(), 1);
   assert.match(await page.locator("#chart-1 svg").getAttribute("aria-label"), /史密斯圆/);
+  assert.equal(await page.locator("#chart-1 [data-reflection-circle]").count(), 5);
+  assert.deepEqual(await page.locator("#chart-1 [data-resistance-label]").allTextContents(), ["r=0", "r=0.2", "r=0.5", "r=1", "r=2", "r=5"]);
+  assert.equal(await page.locator("#chart-1 [data-reactance-label]").count(), 10);
+  assert.ok((await page.locator("#chart-1 [data-reflection-label]").allTextContents()).includes("|Γ|=0.6"));
+  const smithPath = await page.locator('#chart-1 path[data-trace-path="S12"]').getAttribute("d");
   await page.locator("#chart-1 svg").hover({ position: { x: 160, y: 100 } });
   await screenshot("smith");
 
   await selectMode("polar");
   assert.equal(await page.locator('#chart-1 path[data-trace-path="S12"]').count(), 1);
   assert.match(await page.locator("#chart-1 svg").getAttribute("aria-label"), /极坐标/);
+  assert.equal(await page.locator("#chart-1 [data-reflection-circle]").count(), 4);
+  assert.equal(await page.locator("#chart-1 [data-angle-label]").count(), 12);
+  assert.equal(await page.locator("#chart-1 [data-resistance-circle]").count(), 0);
+  assert.equal(await page.locator('#chart-1 path[data-trace-path="S12"]').getAttribute("d"), smithPath);
   await screenshot("polar");
 
   await page.locator('[data-menu="chart"]').click();
@@ -247,6 +296,189 @@ try {
   assert.equal(await page.locator("#chart-0 svg path[data-trace-path]").count(), 3);
   await page.locator('[data-trace="S11"]').click();
   assert.equal(await page.locator("#chart-0 svg path[data-trace-path]").count(), 4);
+
+  const fitShortcutRange = await page.locator("#range-label").textContent();
+  await page.locator('.tool-button[data-action="zoom-in"]').click();
+  const zoomedShortcutRange = await page.locator("#range-label").textContent();
+  assert.notEqual(zoomedShortcutRange, fitShortcutRange);
+  await page.keyboard.press("Control+0");
+  assert.equal(await page.locator("#range-label").textContent(), zoomedShortcutRange);
+  await page.keyboard.press("f");
+  assert.equal(await page.locator("#range-label").textContent(), fitShortcutRange);
+
+  assert.equal(await page.locator("#chart-0 [data-vertical-line]").count(), 1);
+  assert.equal(await page.locator('.tool-button[data-action="toggle-cursor"]').getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator('#chart-0 [data-vertical-reading][data-ruler-id="1"]').count(), 4);
+  const rulerArea = await page.locator("#chart-0 svg").boundingBox();
+  assert.ok(rulerArea);
+  await page.mouse.move(rulerArea.x + rulerArea.width * 0.55, rulerArea.y + rulerArea.height * 0.5);
+  await page.keyboard.press("v");
+  assert.equal(await page.locator("#chart-0 [data-vertical-line]").count(), 2);
+  assert.equal(await page.locator('#chart-0 [data-ruler-id="2"][data-vertical-line]').getAttribute("data-selected"), "true");
+  assert.equal(await page.locator('#chart-0 [data-vertical-reading][data-ruler-id="2"]').count(), 4);
+  assert.match(await page.locator('#chart-0 [data-vertical-frequency][data-ruler-id="2"]').textContent(), /Hz/);
+  const frequencyLabelPosition = await page.locator('#chart-0 [data-vertical-frequency][data-ruler-id="2"]').evaluate((label) => {
+    const line = document.querySelector('#chart-0 [data-vertical-line][data-ruler-id="2"] .vertical-stroke');
+    return { anchor: label.getAttribute("text-anchor"), offset: Number(label.getAttribute("x")) - Number(line.getAttribute("x1")) };
+  });
+  assert.deepEqual(frequencyLabelPosition, { anchor: "start", offset: 8 });
+  const initialVerticalFrequency = await verticalFrequency(2);
+  let verticalHit = await page.locator('#chart-0 [data-ruler-id="2"] .vertical-hit').boundingBox();
+  assert.ok(verticalHit);
+  await page.mouse.move(verticalHit.x + verticalHit.width / 2, verticalHit.y + verticalHit.height * 0.5);
+  await page.mouse.down();
+  assert.equal(await page.locator("#chart-0").evaluate((element) => element.classList.contains("is-measurement-dragging")), true);
+  await page.mouse.move(verticalHit.x + verticalHit.width / 2 + 70, verticalHit.y + verticalHit.height * 0.5, { steps: 5 });
+  await page.mouse.up();
+  const draggedVerticalFrequency = await verticalFrequency(2);
+  assert.notEqual(draggedVerticalFrequency, initialVerticalFrequency);
+  verticalHit = await page.locator('#chart-0 [data-ruler-id="2"] .vertical-hit').boundingBox();
+  await page.mouse.move(verticalHit.x + verticalHit.width / 2, verticalHit.y + verticalHit.height * 0.5);
+  await page.mouse.wheel(0, -100);
+  assert.ok(await verticalFrequency(2) > draggedVerticalFrequency);
+  await page.keyboard.press("q");
+  assert.equal(await page.locator("#marker-dialog").isVisible(), true);
+  assert.match(await page.locator("#marker-dialog-title").textContent(), /标尺 2/);
+  assert.equal(await page.locator("#marker-value-field").isVisible(), false);
+  await page.locator("#marker-frequency").fill("1.25 G");
+  await page.locator("#marker-form .primary-button").click();
+  await page.locator("#marker-dialog").waitFor({ state: "hidden" });
+  assert.equal(await verticalFrequency(2), 1.25e9);
+  await screenshot("multiple-rulers");
+
+  await page.keyboard.press("v");
+  assert.equal(await page.locator("#chart-0 [data-vertical-line]").count(), 3);
+  await page.keyboard.press("Delete");
+  assert.equal(await page.locator("#chart-0 [data-vertical-line]").count(), 2);
+  assert.equal(await page.locator('#chart-0 [data-vertical-line][data-ruler-id="3"]').count(), 0);
+  const firstRulerHit = await page.locator('#chart-0 [data-vertical-line][data-ruler-id="1"] .vertical-hit').boundingBox();
+  assert.ok(firstRulerHit);
+  await page.mouse.click(firstRulerHit.x + firstRulerHit.width / 2, firstRulerHit.y + firstRulerHit.height / 2, { button: "right" });
+  assert.equal(await page.locator('#chart-0 [data-vertical-line][data-ruler-id="1"]').count(), 0);
+  assert.equal(await page.locator('#chart-0 [data-vertical-line][data-ruler-id="2"]').count(), 1);
+  await page.keyboard.press("u");
+  assert.equal(await page.locator('#chart-0 [data-vertical-line][data-ruler-id="1"]').count(), 1);
+  await page.keyboard.press("q");
+  await page.locator("#marker-frequency").fill("120 M");
+  await page.locator("#marker-form .primary-button").click();
+  await page.locator("#marker-dialog").waitFor({ state: "hidden" });
+  const identicalReadings = await page.locator('#chart-0 [data-vertical-reading][data-ruler-id="1"]').evaluateAll((labels) => {
+    const pair = labels.filter((label) => ["S11", "S21"].includes(label.getAttribute("data-trace-id")));
+    return pair.map((label) => ({ text: label.textContent, y: Number(label.getAttribute("y")) }));
+  });
+  assert.equal(identicalReadings.length, 2);
+  assert.equal(identicalReadings[0].text.replace(/^S\d+/, ""), identicalReadings[1].text.replace(/^S\d+/, ""));
+  assert.notEqual(identicalReadings[0].y, identicalReadings[1].y);
+  await screenshot("ruler-overlap-readings");
+  await page.locator('.tool-button[data-action="toggle-cursor"]').click();
+  assert.equal(await page.locator("#chart-0 [data-vertical-line]").count(), 0);
+  await page.locator('.tool-button[data-action="toggle-cursor"]').click();
+  assert.equal(await page.locator("#chart-0 [data-vertical-line]").count(), 2);
+  for (const id of [1, 2]) {
+    const hit = await page.locator(`#chart-0 [data-vertical-line][data-ruler-id="${id}"] .vertical-hit`).boundingBox();
+    await page.mouse.click(hit.x + hit.width / 2, hit.y + hit.height / 2, { button: "right" });
+  }
+  assert.equal(await page.locator("#chart-0 [data-vertical-line]").count(), 0);
+  assert.equal(await page.locator('.tool-button[data-action="toggle-cursor"]').getAttribute("aria-pressed"), "false");
+  assert.equal(await page.locator('[role="menuitemcheckbox"][data-action="toggle-cursor"]').getAttribute("aria-checked"), "false");
+  await page.locator('.tool-button[data-action="toggle-cursor"]').click();
+  assert.equal(await page.locator("#chart-0 [data-vertical-line]").count(), 1);
+  assert.equal(await page.locator('.tool-button[data-action="toggle-cursor"]').getAttribute("aria-pressed"), "true");
+
+  let curvePoint = await tracePointClient("S11", 0.30);
+  await page.mouse.move(curvePoint.x, curvePoint.y);
+  await page.keyboard.press("m");
+  assert.equal(await page.locator("#chart-0 [data-marker-id]").count(), 1);
+  assert.match(await page.locator('#chart-0 [data-marker-id="1"]').getAttribute("aria-label"), /M1/);
+  for (const [index, fraction] of [0.43, 0.56, 0.69].entries()) {
+    curvePoint = await tracePointClient("S11", fraction);
+    await page.mouse.move(curvePoint.x, curvePoint.y);
+    await page.keyboard.press("d");
+    assert.equal(await page.locator(`#chart-0 [data-marker-id="${index + 2}"]`).getAttribute("data-pair-id"), String(index + 1));
+  }
+  assert.equal(await page.locator("#chart-0 [data-marker-id]").count(), 4);
+  assert.equal(await page.locator("#chart-0 [data-marker-delta]").count(), 3);
+  assert.match(await page.locator("#chart-0 [data-marker-delta]").last().textContent(), /Δf.*Δy/s);
+  await screenshot("marker-chain");
+  await page.keyboard.press("u");
+  assert.equal(await page.locator("#chart-0 [data-marker-id]").count(), 3);
+  assert.equal(await page.locator('#chart-0 [data-marker-id="4"]').count(), 0);
+
+  curvePoint = await tracePointClient("S21", 0.24);
+  await page.mouse.move(curvePoint.x, curvePoint.y);
+  await page.keyboard.press("a");
+  const aId = Number(await page.locator('#chart-0 .chart-marker[data-selected="true"]').getAttribute("data-marker-id"));
+  assert.ok(Number.isFinite(aId), await page.locator("#toast").textContent());
+  curvePoint = await tracePointClient("S21", 0.62);
+  await page.mouse.move(curvePoint.x, curvePoint.y);
+  await page.keyboard.press("b");
+  const bId = Number(await page.locator('#chart-0 .chart-marker[data-selected="true"]').getAttribute("data-marker-id"));
+  assert.ok(Number.isFinite(bId), await page.locator("#toast").textContent());
+  assert.equal(await page.locator(`#chart-0 [data-marker-id="${bId}"]`).getAttribute("data-pair-id"), String(aId));
+  for (const [key, fraction, id] of [["a", 0.30, aId], ["b", 0.68, bId], ["a", 0.36, aId]]) {
+    curvePoint = await tracePointClient("S21", fraction);
+    await page.mouse.move(curvePoint.x, curvePoint.y);
+    await page.keyboard.press(key);
+    assert.equal(await page.locator(`#chart-0 [data-marker-id="${id}"]`).count(), 1);
+  }
+  assert.equal(await page.locator("#chart-0 [data-marker-id]").count(), 5);
+  assert.equal(await page.locator(`#chart-0 [data-marker-id="${bId}"]`).getAttribute("data-pair-id"), String(aId));
+  await screenshot("marker-pair");
+
+  await page.keyboard.press("q");
+  assert.equal(await page.locator("#marker-dialog").isVisible(), true);
+  assert.match(await page.locator("#marker-dialog-title").textContent(), /A/);
+  await page.locator("#marker-frequency").fill("1.2 G");
+  await screenshot("marker-editor");
+  await page.locator("#marker-form .primary-button").click();
+  await page.locator("#marker-dialog").waitFor({ state: "hidden" });
+  assert.ok(Math.abs(await markerFrequency(aId) - 1.2e9) < 1);
+
+  await page.locator(`#chart-0 [data-marker-id="${aId}"] .marker-hit`).click({ button: "right" });
+  assert.equal(await page.locator("#marker-dialog").isVisible(), true);
+  await page.keyboard.press("Escape");
+  await page.locator("#marker-dialog").waitFor({ state: "hidden" });
+  let markerHit = await page.locator(`#chart-0 [data-marker-id="${aId}"] .marker-hit`).boundingBox();
+  await page.mouse.move(markerHit.x + markerHit.width / 2, markerHit.y + markerHit.height / 2);
+  await page.mouse.wheel(0, -100);
+  assert.ok(await markerFrequency(aId) > 1.2e9);
+  const wheeledMarkerFrequency = await markerFrequency(aId);
+  markerHit = await page.locator(`#chart-0 [data-marker-id="${aId}"] .marker-hit`).boundingBox();
+  await page.mouse.move(markerHit.x + markerHit.width / 2, markerHit.y + markerHit.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(markerHit.x + markerHit.width / 2 + 45, markerHit.y + markerHit.height / 2, { steps: 5 });
+  await page.mouse.up();
+  assert.notEqual(await markerFrequency(aId), wheeledMarkerFrequency);
+  await page.keyboard.press("q");
+  assert.equal(await page.locator("#marker-value-field").isVisible(), true);
+  await page.locator("#marker-value").fill("-3.0103 dB");
+  await screenshot("marker-value-editor");
+  await page.locator("#marker-form .primary-button").click();
+  await page.locator("#marker-dialog").waitFor({ state: "hidden" });
+  const valueMatchedFrequency = await markerFrequency(aId);
+  assert.ok(Math.abs(valueMatchedFrequency - 120e6) < 20000, `按值定位频率：${valueMatchedFrequency}，提示：${await page.locator("#toast").textContent()}`);
+  assert.match(await page.locator(`#chart-0 [data-marker-id="${aId}"] [data-marker-value]`).textContent(), /-3.01 dB/);
+
+  await page.keyboard.press("q");
+  await page.locator("#marker-value").fill("100 dB");
+  await page.locator("#marker-form .primary-button").click();
+  await page.locator("#marker-dialog").waitFor({ state: "hidden" });
+  assert.equal(await markerFrequency(aId), 1e6);
+  assert.match(await page.locator("#toast").textContent(), /没有该值.*左端/);
+  await page.keyboard.press("u");
+  assert.ok(Math.abs(await markerFrequency(aId) - 120e6) < 20000);
+
+  await page.keyboard.press("Delete");
+  assert.equal(await page.locator(`#chart-0 [data-marker-id="${aId}"]`).count(), 0);
+  assert.equal(await page.locator(`#chart-0 [data-marker-id="${bId}"]`).getAttribute("data-pair-id"), "");
+  await page.keyboard.press("u");
+  assert.equal(await page.locator(`#chart-0 [data-marker-id="${aId}"]`).count(), 1);
+  assert.equal(await page.locator(`#chart-0 [data-marker-id="${bId}"]`).getAttribute("data-pair-id"), String(aId));
+  await page.keyboard.press("q");
+  await page.locator('#marker-form [data-action="delete-marker"]').click();
+  assert.equal(await page.locator(`#chart-0 [data-marker-id="${aId}"]`).count(), 0);
+  await page.keyboard.press("u");
+  assert.equal(await page.locator(`#chart-0 [data-marker-id="${aId}"]`).count(), 1);
 
   for (const id of ["S11", "S12", "S21", "S22"]) {
     await page.locator(`[data-remove-trace="${id}"]`).click();
@@ -271,8 +503,10 @@ try {
   assert.equal(await page.locator('.tool-button[data-action="toggle-grid"]').getAttribute("aria-pressed"), "false");
   await page.locator('.tool-button[data-action="toggle-grid"]').click();
   await page.locator('.tool-button[data-action="toggle-cursor"]').click();
-  assert.match(await page.locator("#cursor-status").textContent(), /已关闭/);
+  assert.equal(await page.locator("#chart-0 [data-vertical-line]").count(), 0);
+  assert.match(await page.locator("#cursor-status").textContent(), /V 添加标尺/);
   await page.locator('.tool-button[data-action="toggle-cursor"]').click();
+  assert.equal(await page.locator("#chart-0 [data-vertical-line]").count(), 1);
   await page.locator('.tool-button[data-action="toggle-legend"]').click();
   assert.equal(await page.locator(".legend").first().isVisible(), false);
   await page.locator('.tool-button[data-action="toggle-legend"]').click();
@@ -319,7 +553,7 @@ try {
   assert.match(await page.locator("#dataset-description").textContent(), /50 Ω/);
 
   await openFixture("three-port.s3p");
-  assert.match(await page.locator("#dataset-description").textContent(), /3 端口/);
+  assert.match(await page.locator("#dataset-description").textContent(), /3 物理端口/);
   await page.locator('.tool-button[data-action="layout-1x2"]').click();
   await assertLayout([["S11", "S21"], ["S12", "S22"]]);
   await page.locator('[data-add-trace="0"]').click();
@@ -338,9 +572,77 @@ try {
   assert.equal(await page.locator('#chart-1 path[data-trace-path="S13"]').count(), 1);
   assert.notDeepEqual(await yAxisLabels(0), await yAxisLabels(1));
 
+  await page.locator('.tool-button[data-action="pair-ports"]').click();
+  assert.equal(await page.locator("#pairing-dialog").isVisible(), true);
+  assert.equal(await page.locator("[data-pairing-row]").count(), 2);
+  assert.equal(await page.locator('[data-pairing-row="0"] [data-pairing-single]').inputValue(), "1");
+  assert.equal(await page.locator('[data-pairing-row="1"] [data-pairing-positive]').inputValue(), "2");
+  assert.equal(await page.locator('[data-pairing-row="1"] [data-pairing-negative]').inputValue(), "3");
+  await page.locator('[data-pairing-add="pair"]').click();
+  assert.equal(await page.locator("[data-pairing-row]").count(), 3);
+  await page.locator('[data-remove-pairing-row="2"]').click();
+  assert.equal(await page.locator("[data-pairing-row]").count(), 2);
+  await page.locator('[data-pairing-add="single"]').click();
+  assert.equal(await page.locator("[data-pairing-row]").count(), 3);
+  await page.locator('[data-remove-pairing-row="2"]').click();
+  await page.locator('[data-pairing-row="0"] [data-pairing-kind]').selectOption("pair");
+  assert.equal(await page.locator('[data-pairing-row="0"] [data-pairing-positive]').inputValue(), "1");
+  await page.locator('[data-pairing-row="0"] [data-pairing-kind]').selectOption("single");
+  assert.equal(await page.locator('[data-pairing-row="0"] [data-pairing-single]').inputValue(), "1");
+  await screenshot("balun-pairing");
+  await page.locator('#pairing-form .primary-button').click();
+  await page.locator("#pairing-dialog").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#parameter-mode").inputValue(), "mixed-mode");
+  await assertLayout([
+    ["S_SE1_SE1", "S_D1_SE1"],
+    ["S_C1_SE1", "S_D1_D1"],
+  ]);
+  assert.match(await page.locator("#port-mapping").textContent(), /SE1=1 · D1=2\+\/3−/);
+  await page.locator('[data-add-trace="0"]').click();
+  await page.locator('[data-add-trace-id="S_C1_D1"]').click();
+  await page.locator('#trace-dialog [data-action="close-trace-dialog"]').last().click();
+  assert.equal(await page.locator('#chart-0 path[data-trace-path="S_C1_D1"]').count(), 1);
+  await screenshot("balun-mixed");
+  await page.locator("#parameter-mode").selectOption("single-ended");
+  await assertLayout([["S11", "S21"], ["S12", "S22"]]);
+  await page.locator("#parameter-mode").selectOption("mixed-mode");
+  await assertLayout([
+    ["S_SE1_SE1", "S_D1_SE1"],
+    ["S_C1_SE1", "S_D1_D1"],
+  ]);
+
   await openFixture("four-port.s4p");
-  assert.match(await page.locator("#dataset-description").textContent(), /4 端口 · 75 Ω/);
+  assert.match(await page.locator("#dataset-description").textContent(), /4 物理端口 · 75 Ω/);
   await page.locator('.tool-button[data-action="layout-1"]').click();
+  await page.locator("#parameter-mode").selectOption("mixed-mode");
+  await assertLayout([["S_D1_D1", "S_D1_D2", "S_D2_D1", "S_D2_D2"]]);
+  assert.match(await page.locator("#port-mapping").textContent(), /D1=1\+\/2− · D2=3\+\/4−/);
+  const adjacentDifferentialPath = await page.locator('#chart-0 path[data-trace-path="S_D1_D1"]').getAttribute("d");
+  await screenshot("four-port-mixed");
+
+  await page.locator('.tool-button[data-action="pair-ports"]').click();
+  await page.locator('[data-pairing-row="0"] [data-pairing-negative]').selectOption("3");
+  await page.locator('[data-pairing-row="1"] [data-pairing-positive]').selectOption("2");
+  await page.locator('[data-pairing-row="1"] [data-pairing-negative]').selectOption("4");
+  await screenshot("four-port-pairing");
+  await page.locator('#pairing-form .primary-button').click();
+  await page.locator("#pairing-dialog").waitFor({ state: "hidden" });
+  assert.match(await page.locator("#port-mapping").textContent(), /D1=1\+\/3− · D2=2\+\/4−/);
+  const crossedDifferentialPath = await page.locator('#chart-0 path[data-trace-path="S_D1_D1"]').getAttribute("d");
+  assert.notEqual(crossedDifferentialPath, adjacentDifferentialPath);
+
+  await page.locator('.tool-button[data-action="pair-ports"]').click();
+  await page.locator('[data-pairing-row="1"] [data-pairing-positive]').selectOption("1");
+  await page.locator('#pairing-form .primary-button').click();
+  assert.equal(await page.locator("#pairing-dialog").isVisible(), true);
+  assert.match(await page.locator("#pairing-error").textContent(), /端口 1 被重复配置/);
+  await page.locator('[data-action="pairing-default"]').click();
+  assert.equal(await page.locator('[data-pairing-row="0"] [data-pairing-negative]').inputValue(), "2");
+  assert.equal(await page.locator('[data-pairing-row="1"] [data-pairing-positive]').inputValue(), "3");
+  await page.locator('#pairing-dialog [data-action="close-pairing"]').first().click();
+  await page.locator("#parameter-mode").selectOption("single-ended");
+  await assertLayout([["S11", "S12", "S21", "S22"]]);
+
   const initialDbTicks = await yAxisLabels(0);
   await page.locator('[data-add-trace="0"]').click();
   assert.equal(await page.locator("[data-add-trace-id]").count(), 12);
@@ -656,6 +958,17 @@ try {
   await screenshot("mobile-range-editor");
   await page.locator('#axis-range-form [data-action="close-axis-range"]').first().click();
 
+  curvePoint = await tracePointClient("S11", 0.40);
+  await page.mouse.move(curvePoint.x, curvePoint.y);
+  await page.keyboard.press("m");
+  await page.keyboard.press("q");
+  const mobileMarkerBounds = await page.locator("#marker-dialog").boundingBox();
+  assert.ok(mobileMarkerBounds.x >= 0 && mobileMarkerBounds.x + mobileMarkerBounds.width <= 375);
+  assert.ok(mobileMarkerBounds.y >= 0 && mobileMarkerBounds.y + mobileMarkerBounds.height <= 812);
+  assert.ok(await page.locator('#marker-form [data-action="delete-marker"]').evaluate((element) => element.getBoundingClientRect().height >= 44));
+  await screenshot("mobile-marker-editor");
+  await page.locator('#marker-form [data-action="close-marker"]').first().click();
+
   await page.locator('[data-add-trace="0"]').click();
   await page.locator("#trace-search").fill("S44");
   assert.equal(await page.locator("[data-add-trace-id]").count(), 1);
@@ -665,6 +978,15 @@ try {
   assert.ok(mobileTraceDialogBounds.y >= 0 && mobileTraceDialogBounds.y + mobileTraceDialogBounds.height <= 812);
   await screenshot("mobile-trace-search");
   await page.locator('#trace-dialog [data-action="close-trace-dialog"]').last().click();
+
+  await page.locator('.tool-button[data-action="pair-ports"]').click();
+  const mobilePairingBounds = await page.locator("#pairing-dialog").boundingBox();
+  assert.ok(mobilePairingBounds.x >= 0 && mobilePairingBounds.x + mobilePairingBounds.width <= 375);
+  assert.ok(mobilePairingBounds.y >= 0 && mobilePairingBounds.y + mobilePairingBounds.height <= 812);
+  assert.equal(await page.locator("[data-pairing-row]").count(), 2);
+  assert.ok(await page.locator(".pairing-kind").first().evaluate((element) => element.getBoundingClientRect().height >= 44));
+  await screenshot("mobile-pairing");
+  await page.locator('#pairing-dialog [data-action="close-pairing"]').first().click();
 
   const performance = await page.evaluate(() => ({
     resources: performance.getEntriesByType("resource").length,
@@ -684,7 +1006,7 @@ try {
     lightContrast,
     darkContrast,
     performance,
-    screenshots: ["single-light", "add-trace-dialog", "curve-controls", "layout-1x2", "layout-2x2", "xy-complex", "xy-magnitude-phase", "smith", "polar", "empty-plot", "mixed-dark", "three-port-curves", "four-port-curves", "adaptive-complex", "adaptive-magnitude", "axis-editor", "axis-locked", "view-range-menu", "menu-range-editor", "trace-search", "panning", "box-zoom", "mobile-light", "mobile-menu", "mobile-range-editor", "mobile-trace-search"],
+    screenshots: ["single-light", "add-trace-dialog", "curve-controls", "layout-1x2", "layout-2x2", "xy-logdb", "xy-complex", "xy-magnitude-phase", "smith", "polar", "empty-plot", "mixed-dark", "three-port-curves", "balun-pairing", "balun-mixed", "four-port-mixed", "four-port-pairing", "four-port-curves", "adaptive-complex", "adaptive-magnitude", "axis-editor", "axis-locked", "view-range-menu", "menu-range-editor", "trace-search", "multiple-rulers", "ruler-overlap-readings", "marker-chain", "marker-pair", "marker-editor", "marker-value-editor", "panning", "box-zoom", "mobile-light", "mobile-menu", "mobile-range-editor", "mobile-marker-editor", "mobile-trace-search", "mobile-pairing"],
   }, null, 2));
 } finally {
   await context.close();

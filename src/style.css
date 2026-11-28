@@ -955,7 +955,7 @@ select:focus-visible {
 }
 
 .display-control select {
-  width: 152px;
+  width: 128px;
   height: 100%;
   padding: 0 25px 0 0;
   border: 0;
@@ -1130,7 +1130,7 @@ select:focus-visible {
   }
 
   .display-control select {
-    width: 146px;
+    width: 128px;
     font-size: 12px;
   }
 
@@ -1507,5 +1507,247 @@ select:focus-visible {
   .trace-search-label input {
     min-height: 44px;
     font-size: 16px;
+  }
+}
+
+/* 单端／混合模与端口配对 */
+.parameter-mode-control select {
+  width: 76px;
+}
+
+.plot-title-group .port-mapping {
+  color: var(--accent);
+  font-family: var(--font-numeric);
+}
+
+.pairing-dialog {
+  width: min(640px, calc(100% - 32px));
+}
+
+.pairing-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px 4px;
+}
+
+.pairing-toolbar button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  color: var(--text-primary);
+  background: transparent;
+}
+
+.pairing-toolbar button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface-hover);
+}
+
+.pairing-toolbar button:last-child {
+  margin-left: auto;
+  color: var(--text-secondary);
+}
+
+.pairing-toolbar svg {
+  width: 15px;
+  height: 15px;
+}
+
+.pairing-rows {
+  display: grid;
+  gap: 8px;
+  padding: 10px 20px 18px;
+}
+
+.pairing-row {
+  display: grid;
+  grid-template-columns: 42px 104px minmax(0, 1fr) 36px;
+  gap: 10px;
+  align-items: center;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--surface-app);
+}
+
+.pairing-logical-id {
+  color: var(--accent);
+  font-family: var(--font-numeric);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.pairing-row select {
+  min-width: 0;
+  min-height: 38px;
+  padding: 6px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  cursor: pointer;
+}
+
+.pairing-physical-ports {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.pairing-physical-ports select {
+  flex: 1 1 0;
+}
+
+.pairing-physical-ports span {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-family: var(--font-numeric);
+  font-size: 12px;
+}
+
+.pairing-remove {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text-secondary);
+  background: transparent;
+}
+
+.pairing-remove:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--surface-active);
+}
+
+.pairing-remove svg {
+  width: 16px;
+  height: 16px;
+}
+
+@media (max-width: 560px) {
+  .pairing-dialog .dialog-heading,
+  .pairing-dialog .dialog-actions {
+    padding-inline: 14px;
+  }
+
+  .pairing-dialog .trace-dialog-intro,
+  .pairing-dialog .dialog-note,
+  .pairing-dialog .form-error {
+    padding-inline: 14px;
+  }
+
+  .pairing-toolbar,
+  .pairing-rows {
+    padding-inline: 14px;
+  }
+
+  .pairing-toolbar button {
+    min-height: 44px;
+  }
+
+  .pairing-toolbar button:last-child {
+    margin-left: 0;
+  }
+
+  .pairing-row {
+    grid-template-columns: 36px minmax(0, 1fr) 44px;
+    gap: 8px;
+  }
+
+  .pairing-row select {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .pairing-physical-ports {
+    grid-column: 2 / 4;
+    width: 100%;
+  }
+
+  .pairing-remove {
+    grid-column: 3;
+    grid-row: 1;
+    width: 44px;
+    height: 44px;
+  }
+}
+
+
+/* 标尺、标点与差值测量 */
+.chart-marker,
+[data-vertical-line] {
+  cursor: ew-resize;
+  outline: none;
+}
+
+.chart-marker:focus-visible .marker-point,
+.chart-marker:hover .marker-point,
+.chart-marker[data-selected="true"] .marker-point {
+  stroke-width: 3;
+}
+
+[data-vertical-line]:focus-visible .vertical-stroke,
+[data-vertical-line]:hover .vertical-stroke,
+[data-vertical-line][data-selected="true"] .vertical-stroke {
+  stroke-width: 1.8;
+}
+
+.chart-canvas.is-measurement-dragging,
+.chart-canvas.is-measurement-dragging svg,
+.chart-canvas.is-measurement-dragging svg * {
+  cursor: ew-resize !important;
+}
+
+.measurement-text {
+  user-select: none;
+}
+
+.marker-actions {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 8px;
+}
+
+.marker-actions .danger-button {
+  color: oklch(0.58 0.19 25);
+  border-color: color-mix(in oklch, oklch(0.58 0.19 25) 45%, var(--border-subtle));
+}
+
+:root[data-effective-theme="dark"] .marker-actions .danger-button {
+  color: oklch(0.76 0.15 25);
+}
+
+.marker-reading {
+  padding-bottom: 4px;
+  color: var(--text-primary);
+  font-family: var(--font-numeric);
+}
+
+@media (max-width: 560px) {
+  .marker-actions {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .marker-actions > span {
+    display: none;
+  }
+
+  .marker-actions .danger-button {
+    grid-column: 1 / -1;
+  }
+
+  .dialog-actions.marker-actions button {
+    min-height: 44px;
   }
 }

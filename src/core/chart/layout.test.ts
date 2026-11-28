@@ -16,9 +16,10 @@ describe("子图布局", () => {
     expect(LAYOUT_DEFINITIONS["2x2"].plots).toEqual([["S11"], ["S12"], ["S21"], ["S22"]]);
   });
 
-  it("提供五种显示形式，且 XY dB 为默认第一项", () => {
+  it("提供六种显示形式，且 XY LogdB 紧随默认的 XY dB", () => {
     expect(DISPLAY_MODE_ORDER).toEqual([
       "xy-db",
+      "xy-logdb",
       "xy-complex",
       "xy-magnitude-phase",
       "smith",

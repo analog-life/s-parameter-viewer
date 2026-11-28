@@ -2,6 +2,8 @@ import {
   complexAtFrequency,
   createViewport,
   formatFrequency,
+  formatLogFrequency,
+  nearestFrequencyForValue,
   quantityValue,
   valueAtFrequency,
   zoomViewport,
@@ -9,19 +11,55 @@ import {
   type Trace,
   type TraceId,
   type TraceQuantity,
+  type ValueSearchResult,
 } from "../core/chart/model";
+import {
+  applyMarkerKey,
+  createMarkerCollection,
+  markerById,
+  moveMarker,
+  removeMarker,
+  selectMarker,
+  type ChartMarker,
+  type MarkerCollection,
+  type MarkerKind,
+  type MarkerLocation,
+} from "../core/chart/markers";
+import {
+  addRuler,
+  createRulerCollection,
+  moveRuler,
+  removeRuler,
+  rulerById,
+  selectRuler,
+  type RulerCollection,
+} from "../core/chart/rulers";
 import { traceColor } from "../core/chart/palette";
 import { DISPLAY_MODE_LABELS, type DisplayMode } from "../core/chart/layout";
 
 export type AxisKind = "frequency" | "value";
 export type AxisBound = "min" | "max";
 
+interface XYSeries {
+  quantity: TraceQuantity;
+  dashed: boolean;
+  phaseAxis: boolean;
+}
+
+interface ChartSnapshot {
+  state: ChartState;
+  mode: DisplayMode;
+  assignedTraces: TraceId[];
+  fitViewport: ChartViewport;
+}
+
 export interface ChartState {
   viewport: ChartViewport;
   visibleTraces: Set<TraceId>;
   showGrid: boolean;
-  showCursor: boolean;
-  cursorFrequency: number;
+  showRulers: boolean;
+  rulers: RulerCollection;
+  markers: MarkerCollection;
   frequencyLocked: boolean;
   valueLocked: boolean;
 }
@@ -32,6 +70,8 @@ interface ChartCallbacks {
   onChange: () => void;
   onSelect: () => void;
   onEditAxis: (axis: AxisKind, bound: AxisBound) => void;
+  onEditMarker: (id: number) => void;
+  onEditRuler: (id: number) => void;
 }
 
 interface ChartColors {
@@ -53,13 +93,6 @@ interface PlotGeometry {
   height: number;
 }
 
-interface ScreenPoint {
-  frequency: number;
-  x: number;
-  y: number;
-}
-
-const X_TICK_MULTIPLIERS = [1, 2, 5];
 let chartInstance = 0;
 
 function numberLabel(value: number, range: number): string {
@@ -67,13 +100,10 @@ function numberLabel(value: number, range: number): string {
   return Number.isInteger(value) && decimals === 0 ? String(value) : value.toFixed(decimals);
 }
 
-function frequencyTicks(min: number, max: number): number[] {
+function decadeFrequencyTicks(min: number, max: number): number[] {
   const ticks: number[] = [];
-  for (let exponent = Math.floor(Math.log10(min)) - 1; exponent <= Math.ceil(Math.log10(max)); exponent += 1) {
-    for (const multiplier of X_TICK_MULTIPLIERS) {
-      const value = multiplier * 10 ** exponent;
-      if (value >= min && value <= max) ticks.push(value);
-    }
+  for (let exponent = Math.ceil(Math.log10(min)); exponent <= Math.floor(Math.log10(max)); exponent += 1) {
+    ticks.push(10 ** exponent);
   }
   return ticks;
 }
@@ -111,14 +141,34 @@ function axisEndpoint(
   return `<text ${tickAttribute} class="axis-endpoint" data-axis="${axis}" data-bound="${bound}" x="${x}" y="${y}" text-anchor="${anchor}" fill="${color}" font-size="11" tabindex="0" role="button" aria-label="编辑${axisLabel}${boundLabel} ${label}">${label}</text>`;
 }
 
+export interface MarkerDetails {
+  id: number;
+  label: string;
+  frequency: number;
+  traceId: TraceId;
+  traceLabel: string;
+  quantity: TraceQuantity;
+  value: number;
+  valueLabel: string;
+}
+
 export class ChartView {
-  readonly state: ChartState;
+  state: ChartState;
   mode: DisplayMode;
 
   private width = 0;
   private height = 0;
   private frame = 0;
   private resizeFrame = 0;
+  private readonly history: ChartSnapshot[] = [];
+  private pointer = { x: 0, y: 0, inside: false };
+  private measurementDrag: {
+    pointerId: number;
+    kind: "ruler" | "marker";
+    rulerId?: number;
+    markerId?: number;
+    moved: boolean;
+  } | null = null;
   private pan: {
     pointerId: number;
     startClientX: number;
@@ -126,6 +176,7 @@ export class ChartView {
     clientX: number;
     clientY: number;
     viewport: ChartViewport;
+    moved: boolean;
   } | null = null;
   private boxZoom: {
     pointerId: number;
@@ -136,7 +187,6 @@ export class ChartView {
     viewport: ChartViewport;
   } | null = null;
   private geometry: PlotGeometry = { left: 0, top: 0, right: 0, bottom: 0, width: 1, height: 1 };
-  private screenPoints: ScreenPoint[] = [];
   private readonly clipId = `plot-clip-${chartInstance++}`;
   private readonly resizeObserver: ResizeObserver;
   private readonly assignedTraces: TraceId[];
@@ -155,8 +205,9 @@ export class ChartView {
       viewport: { ...this.fitViewport },
       visibleTraces: new Set<TraceId>(callbacks.traceIds),
       showGrid: true,
-      showCursor: true,
-      cursorFrequency: Math.sqrt(this.fitViewport.minFrequency * this.fitViewport.maxFrequency),
+      showRulers: true,
+      rulers: createRulerCollection(Math.sqrt(this.fitViewport.minFrequency * this.fitViewport.maxFrequency)),
+      markers: createMarkerCollection(),
       frequencyLocked: false,
       valueLocked: false,
     };
@@ -164,6 +215,7 @@ export class ChartView {
     this.container.addEventListener("pointermove", this.handlePointerMove);
     this.container.addEventListener("pointerup", this.handlePointerEnd);
     this.container.addEventListener("pointercancel", this.handlePointerEnd);
+    this.container.addEventListener("pointerleave", this.handlePointerLeave);
     this.container.addEventListener("contextmenu", this.handleContextMenu);
     this.container.addEventListener("wheel", this.handleWheel, { passive: false });
     this.container.addEventListener("dblclick", this.handleDoubleClick);
@@ -185,10 +237,260 @@ export class ChartView {
     return [...this.assignedTraces];
   }
 
+  private remember(): void {
+    this.history.push({
+      state: structuredClone(this.state),
+      mode: this.mode,
+      assignedTraces: [...this.assignedTraces],
+      fitViewport: { ...this.fitViewport },
+    });
+    if (this.history.length > 60) this.history.shift();
+  }
+
+  undo(): boolean {
+    const snapshot = this.history.pop();
+    if (!snapshot) return false;
+    this.state = structuredClone(snapshot.state);
+    this.mode = snapshot.mode;
+    this.assignedTraces.splice(0, this.assignedTraces.length, ...snapshot.assignedTraces);
+    Object.assign(this.fitViewport, snapshot.fitViewport);
+    this.measurementDrag = null;
+    this.pan = null;
+    this.boxZoom = null;
+    this.container.classList.remove("is-panning", "is-box-zooming", "is-measurement-dragging");
+    this.render();
+    this.callbacks.onChange();
+    return true;
+  }
+
+  private formatQuantity(value: number, quantity: TraceQuantity): string {
+    if (!Number.isFinite(value)) return "—";
+    if (quantity === "db") return `${value.toFixed(2)} dB`;
+    if (quantity === "phase") return `${value.toFixed(1)}°`;
+    return value.toFixed(3);
+  }
+
+  markerDetails(id: number): MarkerDetails | null {
+    const marker = markerById(this.state.markers, id);
+    if (!marker) return null;
+    const trace = this.traces.find((item) => item.id === marker.traceId);
+    const value = trace ? valueAtFrequency(trace, marker.frequency, marker.quantity) : Number.NaN;
+    return {
+      id: marker.id,
+      label: marker.label,
+      frequency: marker.frequency,
+      traceId: marker.traceId,
+      traceLabel: trace?.label ?? marker.traceId,
+      quantity: marker.quantity,
+      value,
+      valueLabel: this.formatQuantity(value, marker.quantity),
+    };
+  }
+
+  private validateFrequency(frequency: number, subject: "标点" | "标尺"): void {
+    if (!Number.isFinite(frequency) || frequency <= 0) throw new Error(`${subject}频率必须大于 0。`);
+    const { minFrequency, maxFrequency } = this.state.viewport;
+    if (frequency < minFrequency || frequency > maxFrequency) {
+      throw new Error(`${subject}频率必须在 ${formatFrequency(minFrequency)} 至 ${formatFrequency(maxFrequency)} 之间。`);
+    }
+  }
+
+  setMarkerFrequency(id: number, frequency: number): void {
+    this.validateFrequency(frequency, "标点");
+    if (!markerById(this.state.markers, id)) throw new Error("找不到要编辑的标点。");
+    this.remember();
+    this.state.markers = moveMarker(this.state.markers, id, frequency);
+    this.render();
+    this.callbacks.onChange();
+  }
+
+  setMarkerValue(id: number, target: number): ValueSearchResult & { value: number } {
+    const marker = markerById(this.state.markers, id);
+    const trace = marker ? this.traces.find((item) => item.id === marker.traceId) : undefined;
+    if (!marker || !trace) throw new Error("找不到标点所属曲线。");
+    if (!Number.isFinite(target)) throw new Error("标点的值必须是有限数值。");
+    const { minFrequency, maxFrequency } = this.state.viewport;
+    const result = nearestFrequencyForValue(
+      trace,
+      marker.quantity,
+      target,
+      marker.frequency,
+      minFrequency,
+      maxFrequency,
+    );
+    this.remember();
+    this.state.markers = moveMarker(this.state.markers, id, result.frequency);
+    this.render();
+    this.callbacks.onChange();
+    return { ...result, value: valueAtFrequency(trace, result.frequency, marker.quantity) };
+  }
+
+  rulerFrequency(id: number): number | null {
+    return rulerById(this.state.rulers, id)?.frequency ?? null;
+  }
+
+  setRulerFrequency(id: number, frequency: number): void {
+    this.validateFrequency(frequency, "标尺");
+    if (!rulerById(this.state.rulers, id)) throw new Error("找不到要编辑的标尺。");
+    this.remember();
+    this.state.rulers = moveRuler(this.state.rulers, id, frequency);
+    this.render();
+    this.callbacks.onChange();
+  }
+
+  removeMarker(id: number): boolean {
+    if (!markerById(this.state.markers, id)) return false;
+    this.remember();
+    this.state.markers = removeMarker(this.state.markers, id);
+    this.render();
+    this.callbacks.onChange();
+    return true;
+  }
+
+  removeRuler(id: number): boolean {
+    if (!rulerById(this.state.rulers, id)) return false;
+    this.remember();
+    this.state.rulers = removeRuler(this.state.rulers, id);
+    if (this.state.rulers.rulers.length === 0) this.state.showRulers = false;
+    this.render();
+    this.callbacks.onChange();
+    return true;
+  }
+
+  deleteSelectedMeasurement(): "marker" | "ruler" | null {
+    const markerId = this.state.markers.selectedMarkerId;
+    if (markerId !== null && this.removeMarker(markerId)) return "marker";
+    const rulerId = this.state.rulers.selectedRulerId;
+    if (rulerId !== null && this.removeRuler(rulerId)) return "ruler";
+    return null;
+  }
+
+  requestMeasurementEdit(): boolean {
+    const markerId = this.state.markers.selectedMarkerId;
+    if (markerId !== null && markerById(this.state.markers, markerId)) {
+      this.callbacks.onEditMarker(markerId);
+      return true;
+    }
+    const rulerId = this.state.rulers.selectedRulerId;
+    if (rulerId !== null && rulerById(this.state.rulers, rulerId)) {
+      this.callbacks.onEditRuler(rulerId);
+      return true;
+    }
+    return false;
+  }
+
+  addVerticalRuler(): string {
+    if (this.mode === "smith" || this.mode === "polar") return "标尺和标点仅支持 XY 显示形式。";
+    const { minFrequency, maxFrequency } = this.state.viewport;
+    const frequency = this.pointer.inside
+      ? this.frequencyAtX(this.pointer.x)
+      : this.mode === "xy-logdb"
+        ? Math.sqrt(minFrequency * maxFrequency)
+        : (minFrequency + maxFrequency) / 2;
+    this.remember();
+    this.state.rulers = addRuler(this.state.rulers, frequency);
+    this.state.markers = selectMarker(this.state.markers, null);
+    this.state.showRulers = true;
+    this.render();
+    this.callbacks.onChange();
+    return `标尺 ${this.state.rulers.selectedRulerId} · ${formatFrequency(frequency)}`;
+  }
+
+  private frequencyAtX(localX: number): number {
+    const ratio = Math.min(1, Math.max(0, (localX - this.geometry.left) / this.geometry.width));
+    const { minFrequency, maxFrequency } = this.state.viewport;
+    return this.mode === "xy-logdb"
+      ? 10 ** (Math.log10(minFrequency) + ratio * Math.log10(maxFrequency / minFrequency))
+      : minFrequency + ratio * (maxFrequency - minFrequency);
+  }
+
+  private xForFrequency(frequency: number): number {
+    const { minFrequency, maxFrequency } = this.state.viewport;
+    const ratio = this.mode === "xy-logdb"
+      ? (Math.log10(frequency) - Math.log10(minFrequency)) / Math.log10(maxFrequency / minFrequency)
+      : (frequency - minFrequency) / (maxFrequency - minFrequency);
+    return this.geometry.left + ratio * this.geometry.width;
+  }
+
+  private yForQuantity(value: number, quantity: TraceQuantity): number {
+    if (quantity === "phase") return this.geometry.top + ((180 - value) / 360) * this.geometry.height;
+    const { minDb, maxDb } = this.state.viewport;
+    return this.geometry.top + ((maxDb - value) / (maxDb - minDb)) * this.geometry.height;
+  }
+
+  private pointFor(trace: Trace, frequency: number, quantity: TraceQuantity): { x: number; y: number; value: number } {
+    const value = valueAtFrequency(trace, frequency, quantity);
+    return { x: this.xForFrequency(frequency), y: this.yForQuantity(value, quantity), value };
+  }
+
+  private nearestLocation(maximumDistance = 72): MarkerLocation | null {
+    if (!this.pointer.inside || this.mode === "smith" || this.mode === "polar") return null;
+    const frequency = this.frequencyAtX(this.pointer.x);
+    let nearest: MarkerLocation | null = null;
+    let distance = maximumDistance;
+    for (const trace of this.visibleTraces()) {
+      for (const series of this.xySeries()) {
+        const point = this.pointFor(trace, frequency, series.quantity);
+        const candidate = Math.abs(point.y - this.pointer.y);
+        if (candidate <= distance) {
+          distance = candidate;
+          nearest = { frequency, traceId: trace.id, quantity: series.quantity };
+        }
+      }
+    }
+    return nearest;
+  }
+
+  handleMarkerKey(kind: MarkerKind): string {
+    if (this.mode === "smith" || this.mode === "polar") return "标尺和标点仅支持 XY 显示形式。";
+    if (!this.pointer.inside) return "请先将鼠标移到当前子图的绘图区。";
+    const frequency = this.frequencyAtX(this.pointer.x);
+    let location: MarkerLocation | null = null;
+    if (kind === "D") {
+      const reference = markerById(
+        this.state.markers,
+        this.state.markers.referenceMarkerId ?? this.state.markers.selectedMarkerId,
+      );
+      if (!reference) return "请先按 M 创建标点，或选中一个已有标点，再按 D。";
+      if (!this.visibleTraces().some((trace) => trace.id === reference.traceId)
+        || !this.xySeries().some((series) => series.quantity === reference.quantity)) {
+        return "参考标点所属曲线或显示量当前不可见。";
+      }
+      location = { frequency, traceId: reference.traceId, quantity: reference.quantity };
+    } else if (kind === "A" || kind === "B") {
+      const existing = this.state.markers.markers.find((marker) => marker.kind === kind);
+      if (kind === "B" && !this.state.markers.markers.some((marker) => marker.kind === "A")) {
+        return "请先按 A 创建起点，再按 B 创建配对终点。";
+      }
+      if (existing) {
+        if (!this.visibleTraces().some((trace) => trace.id === existing.traceId)
+          || !this.xySeries().some((series) => series.quantity === existing.quantity)) {
+          return `${kind} 标点所属曲线或显示量当前不可见。`;
+        }
+        location = { frequency, traceId: existing.traceId, quantity: existing.quantity };
+      }
+    }
+    if (!location) location = this.nearestLocation();
+    if (!location) return "请将鼠标靠近一条可见曲线，再创建标点。";
+    try {
+      const next = applyMarkerKey(this.state.markers, kind, location);
+      this.remember();
+      this.state.markers = next;
+      this.state.rulers = selectRuler(this.state.rulers, null);
+      this.render();
+      this.callbacks.onChange();
+      const marker = markerById(next, next.selectedMarkerId);
+      return marker ? `${marker.label} · ${formatFrequency(marker.frequency)}` : "标点已更新。";
+    } catch (error) {
+      return error instanceof Error ? error.message : "无法创建标点。";
+    }
+  }
+
   zoom(factor: number): void {
     if (this.state.frequencyLocked && this.state.valueLocked) return;
+    this.remember();
     const current = this.state.viewport;
-    const zoomed = zoomViewport(current, factor, this.fitViewport);
+    const zoomed = zoomViewport(current, factor, this.fitViewport, this.mode === "xy-logdb");
     this.state.viewport = {
       minFrequency: this.state.frequencyLocked ? current.minFrequency : zoomed.minFrequency,
       maxFrequency: this.state.frequencyLocked ? current.maxFrequency : zoomed.maxFrequency,
@@ -200,6 +502,7 @@ export class ChartView {
   }
 
   fit(): void {
+    this.remember();
     this.resetVerticalRange();
     const current = this.state.viewport;
     this.state.viewport = {
@@ -208,23 +511,32 @@ export class ChartView {
       minDb: this.state.valueLocked ? current.minDb : this.fitViewport.minDb,
       maxDb: this.state.valueLocked ? current.maxDb : this.fitViewport.maxDb,
     };
-    this.state.cursorFrequency = Math.min(
-      this.state.viewport.maxFrequency,
-      Math.max(this.state.viewport.minFrequency, this.state.cursorFrequency),
-    );
+    for (const ruler of this.state.rulers.rulers) {
+      ruler.frequency = Math.min(
+        this.state.viewport.maxFrequency,
+        Math.max(this.state.viewport.minFrequency, ruler.frequency),
+      );
+    }
     this.render();
     this.callbacks.onChange();
   }
 
   setMode(mode: DisplayMode): void {
+    if (mode === this.mode) return;
+    this.remember();
     const previousQuantity = this.xyQuantity();
     this.mode = mode;
+    if (mode === "smith" || mode === "polar") {
+      this.state.rulers = selectRuler(this.state.rulers, null);
+    }
     this.resetVerticalRange(previousQuantity !== this.xyQuantity());
     this.render();
     this.callbacks.onChange();
   }
 
   setAxisLocked(axis: AxisKind, locked: boolean): void {
+    if ((axis === "frequency" ? this.state.frequencyLocked : this.state.valueLocked) === locked) return;
+    this.remember();
     if (axis === "frequency") this.state.frequencyLocked = locked;
     else this.state.valueLocked = locked;
     this.callbacks.onChange();
@@ -242,30 +554,48 @@ export class ChartView {
     }
     if (axis === "frequency" && (minimum <= 0 || maximum <= 0)) throw new Error("频率必须大于 0。");
     if (minimum >= maximum) throw new Error("坐标最小值必须小于最大值。");
+    this.remember();
     const minKey = axis === "frequency" ? "minFrequency" : "minDb";
     const maxKey = axis === "frequency" ? "maxFrequency" : "maxDb";
     this.state.viewport[minKey] = minimum;
     this.state.viewport[maxKey] = maximum;
-    this.setAxisLocked(axis, true);
+    if (axis === "frequency") this.state.frequencyLocked = true;
+    else this.state.valueLocked = true;
     if (axis === "frequency") {
-      this.state.cursorFrequency = Math.min(maximum, Math.max(minimum, this.state.cursorFrequency));
+      for (const ruler of this.state.rulers.rulers) {
+        ruler.frequency = Math.min(maximum, Math.max(minimum, ruler.frequency));
+      }
+      for (const marker of this.state.markers.markers) {
+        marker.frequency = Math.min(maximum, Math.max(minimum, marker.frequency));
+      }
     }
     this.render();
     this.callbacks.onChange();
   }
 
   setGrid(visible: boolean): void {
+    if (visible === this.state.showGrid) return;
+    this.remember();
     this.state.showGrid = visible;
     this.render();
   }
 
-  setCursorVisible(visible: boolean): void {
-    this.state.showCursor = visible;
+  setRulersVisible(visible: boolean): void {
+    if (this.mode === "smith" || this.mode === "polar") return;
+    if (visible && this.state.rulers.rulers.length === 0) {
+      this.addVerticalRuler();
+      return;
+    }
+    if (visible !== this.state.showRulers) this.remember();
+    this.state.showRulers = visible;
+    if (!visible) this.state.rulers = selectRuler(this.state.rulers, null);
     this.render();
+    this.callbacks.onChange();
   }
 
   addTrace(id: TraceId): boolean {
     if (this.assignedTraces.includes(id) || !this.traces.some((trace) => trace.id === id)) return false;
+    this.remember();
     this.assignedTraces.push(id);
     this.state.visibleTraces.add(id);
     this.resetVerticalRange();
@@ -277,8 +607,12 @@ export class ChartView {
   removeTrace(id: TraceId): boolean {
     const index = this.assignedTraces.indexOf(id);
     if (index < 0) return false;
+    this.remember();
     this.assignedTraces.splice(index, 1);
     this.state.visibleTraces.delete(id);
+    for (const marker of [...this.state.markers.markers]) {
+      if (marker.traceId === id) this.state.markers = removeMarker(this.state.markers, marker.id);
+    }
     this.resetVerticalRange();
     this.render();
     this.callbacks.onChange();
@@ -287,6 +621,7 @@ export class ChartView {
 
   toggleTrace(id: TraceId): boolean {
     if (!this.assignedTraces.includes(id)) return false;
+    this.remember();
     if (this.state.visibleTraces.has(id)) this.state.visibleTraces.delete(id);
     else this.state.visibleTraces.add(id);
     this.resetVerticalRange();
@@ -299,6 +634,22 @@ export class ChartView {
     if (this.mode === "xy-complex") return "complex";
     if (this.mode === "xy-magnitude-phase") return "magnitude";
     return "db";
+  }
+
+  private xySeries(): XYSeries[] {
+    if (this.mode === "xy-db" || this.mode === "xy-logdb") {
+      return [{ quantity: "db", dashed: false, phaseAxis: false }];
+    }
+    if (this.mode === "xy-complex") {
+      return [
+        { quantity: "real", dashed: false, phaseAxis: false },
+        { quantity: "imag", dashed: true, phaseAxis: false },
+      ];
+    }
+    return [
+      { quantity: "magnitude", dashed: false, phaseAxis: false },
+      { quantity: "phase", dashed: true, phaseAxis: true },
+    ];
   }
 
   private resetVerticalRange(force = false): void {
@@ -318,13 +669,15 @@ export class ChartView {
     cancelAnimationFrame(this.resizeFrame);
     this.pan = null;
     this.boxZoom = null;
-    this.container.classList.remove("is-panning", "is-box-zooming");
+    this.measurementDrag = null;
+    this.container.classList.remove("is-panning", "is-box-zooming", "is-measurement-dragging");
     this.resizeObserver.disconnect();
     window.removeEventListener("resize", this.handleWindowResize);
     this.container.removeEventListener("pointerdown", this.handlePointerDown);
     this.container.removeEventListener("pointermove", this.handlePointerMove);
     this.container.removeEventListener("pointerup", this.handlePointerEnd);
     this.container.removeEventListener("pointercancel", this.handlePointerEnd);
+    this.container.removeEventListener("pointerleave", this.handlePointerLeave);
     this.container.removeEventListener("contextmenu", this.handleContextMenu);
     this.container.removeEventListener("wheel", this.handleWheel);
     this.container.removeEventListener("dblclick", this.handleDoubleClick);
@@ -334,18 +687,20 @@ export class ChartView {
   render(): void {
     this.width = Math.max(180, this.container.clientWidth);
     this.height = Math.max(120, this.container.clientHeight);
-    this.screenPoints = [];
     if (this.mode === "smith" || this.mode === "polar") this.renderPolarLike();
     else this.renderXY();
   }
 
   cursorText(): string {
     const { minFrequency, maxFrequency } = this.state.viewport;
-    const frequency = Math.min(maxFrequency, Math.max(minFrequency, this.state.cursorFrequency));
+    const selected = rulerById(this.state.rulers, this.state.rulers.selectedRulerId);
+    const ruler = selected ?? this.state.rulers.rulers[0];
+    if (!ruler) return "当前子图没有标尺";
+    const frequency = Math.min(maxFrequency, Math.max(minFrequency, ruler.frequency));
     const visible = this.visibleTraces();
     if (visible.length === 0) return this.assignedTraces.length === 0 ? "当前子图未添加曲线" : "当前子图没有可见曲线";
     const readings = visible.map((trace) => `${trace.label} ${this.reading(trace, frequency)}`);
-    return `${formatFrequency(frequency)}  ${readings.join("  ")}`;
+    return `标尺 ${ruler.id}  ${formatFrequency(frequency)}  ${readings.join("  ")}`;
   }
 
   private visibleTraces(): Trace[] {
@@ -376,10 +731,12 @@ export class ChartView {
     const { minFrequency, maxFrequency, minDb, maxDb } = this.state.viewport;
     const minY = minDb;
     const maxY = maxDb;
+    const logLog = this.mode === "xy-logdb";
     const logMin = Math.log10(minFrequency);
     const logMax = Math.log10(maxFrequency);
-    const x = (frequency: number): number =>
-      margin.left + ((Math.log10(frequency) - logMin) / (logMax - logMin)) * plotWidth;
+    const x = (frequency: number): number => margin.left + (logLog
+      ? ((Math.log10(frequency) - logMin) / (logMax - logMin)) * plotWidth
+      : ((frequency - minFrequency) / (maxFrequency - minFrequency)) * plotWidth);
     const y = (value: number): number => margin.top + ((maxY - value) / (maxY - minY)) * plotHeight;
     const phaseY = (value: number): number => margin.top + ((180 - value) / 360) * plotHeight;
     const colors = this.colors();
@@ -401,8 +758,10 @@ export class ChartView {
     parts.push(axisEndpoint("value", "max", numberLabel(maxY, maxY - minY), margin.left - 9, margin.top + 4, "end", colors.muted));
     parts.push(axisEndpoint("value", "min", numberLabel(minY, maxY - minY), margin.left - 9, margin.top + plotHeight + 4, "end", colors.muted));
 
+    const ticks = logLog ? decadeFrequencyTicks(minFrequency, maxFrequency) : linearTicks(minFrequency, maxFrequency);
+    const tickLabel = logLog ? formatLogFrequency : formatFrequency;
     let previousTickX = -Infinity;
-    for (const tick of frequencyTicks(minFrequency, maxFrequency)) {
+    for (const tick of ticks) {
       const px = x(tick);
       if (px - previousTickX < (compact ? 68 : 78)) continue;
       previousTickX = px;
@@ -411,11 +770,11 @@ export class ChartView {
       }
       parts.push(`<line x1="${px}" y1="${margin.top + plotHeight}" x2="${px}" y2="${margin.top + plotHeight + 5}" stroke="${colors.axis}"/>`);
       if (px > margin.left + 40 && px < margin.left + plotWidth - 40) {
-        parts.push(`<text x="${px}" y="${margin.top + plotHeight + 21}" text-anchor="middle" fill="${colors.muted}" font-size="11">${formatFrequency(tick)}</text>`);
+        parts.push(`<text data-x-tick x="${px}" y="${margin.top + plotHeight + 21}" text-anchor="middle" fill="${colors.muted}" font-size="11">${tickLabel(tick)}</text>`);
       }
     }
-    parts.push(axisEndpoint("frequency", "min", formatFrequency(minFrequency), margin.left, margin.top + plotHeight + 21, "start", colors.muted));
-    parts.push(axisEndpoint("frequency", "max", formatFrequency(maxFrequency), margin.left + plotWidth, margin.top + plotHeight + 21, "end", colors.muted));
+    parts.push(axisEndpoint("frequency", "min", tickLabel(minFrequency), margin.left, margin.top + plotHeight + 21, "start", colors.muted));
+    parts.push(axisEndpoint("frequency", "max", tickLabel(maxFrequency), margin.left + plotWidth, margin.top + plotHeight + 21, "end", colors.muted));
 
     if (dualAxis) {
       const axisX = margin.left + plotWidth;
@@ -429,22 +788,16 @@ export class ChartView {
 
     parts.push(`<rect x="${margin.left}" y="${margin.top}" width="${plotWidth}" height="${plotHeight}" fill="none" stroke="${colors.axis}" stroke-width="1"/>`);
     parts.push(`<text x="${margin.left + plotWidth / 2}" y="${this.height - 7}" text-anchor="middle" fill="${colors.muted}" font-size="11">频率</text>`);
-    const yLabel = this.mode === "xy-db" ? "幅度（dB）" : this.mode === "xy-complex" ? "实部 / 虚部" : "幅值";
+    const yLabel = (this.mode === "xy-db" || this.mode === "xy-logdb") ? "幅度（dB）" : this.mode === "xy-complex" ? "实部 / 虚部" : "幅值";
     parts.push(`<text transform="translate(14 ${margin.top + plotHeight / 2}) rotate(-90)" text-anchor="middle" fill="${colors.muted}" font-size="11">${yLabel}</text>`);
-    if (this.mode !== "xy-db") {
+    if (this.mode !== "xy-db" && !logLog) {
       const hint = this.mode === "xy-complex" ? "实线：实部　虚线：虚部" : "实线：幅值　虚线：相位";
       parts.push(`<text x="${margin.left}" y="${margin.top - 5}" text-anchor="start" fill="${colors.muted}" font-size="10">${hint}</text>`);
     }
 
     parts.push(`<g clip-path="url(#${this.clipId})">`);
     for (const trace of this.visibleTraces()) {
-      const series: Array<{ quantity: TraceQuantity; dashed: boolean; phaseAxis: boolean }> =
-        this.mode === "xy-db"
-          ? [{ quantity: "db", dashed: false, phaseAxis: false }]
-          : this.mode === "xy-complex"
-            ? [{ quantity: "real", dashed: false, phaseAxis: false }, { quantity: "imag", dashed: true, phaseAxis: false }]
-            : [{ quantity: "magnitude", dashed: false, phaseAxis: false }, { quantity: "phase", dashed: true, phaseAxis: true }];
-      for (const item of series) {
+      for (const item of this.xySeries()) {
         const points = trace.points.map((point) => ({
           x: x(point.frequency),
           y: item.phaseAxis ? phaseY(quantityValue(point, item.quantity)) : y(quantityValue(point, item.quantity)),
@@ -453,25 +806,7 @@ export class ChartView {
       }
     }
     parts.push("</g>");
-
-    if (this.state.showCursor) {
-      const cursorFrequency = Math.min(maxFrequency, Math.max(minFrequency, this.state.cursorFrequency));
-      const cursorX = x(cursorFrequency);
-      parts.push(`<line x1="${cursorX}" y1="${margin.top}" x2="${cursorX}" y2="${margin.top + plotHeight}" stroke="${colors.muted}" stroke-width="1" stroke-dasharray="4 4"/>`);
-      for (const trace of this.visibleTraces()) {
-        const value = complexAtFrequency(trace, cursorFrequency);
-        const quantities: TraceQuantity[] = this.mode === "xy-db"
-          ? ["db"]
-          : this.mode === "xy-complex"
-            ? ["real", "imag"]
-            : ["magnitude", "phase"];
-        for (const quantity of quantities) {
-          const cursorY = quantity === "phase" ? phaseY(quantityValue(value, quantity)) : y(quantityValue(value, quantity));
-          parts.push(`<circle cx="${cursorX}" cy="${cursorY}" r="3.5" fill="${colors.background}" stroke="${colors.trace(trace.id)}" stroke-width="1.8"/>`);
-        }
-      }
-      parts.push(this.cursorReadout(cursorX, this.geometry, cursorFrequency, colors));
-    }
+    parts.push(this.renderMeasurements(colors));
 
     if (this.boxZoom) {
       const left = Math.max(margin.left, Math.min(this.boxZoom.startX, this.boxZoom.currentX));
@@ -481,7 +816,7 @@ export class ChartView {
       parts.push(`<rect class="box-zoom-rect" data-box-zoom x="${left}" y="${top}" width="${Math.max(0, right - left)}" height="${Math.max(0, bottom - top)}" pointer-events="none"/>`);
     }
 
-    this.mount(parts, `${this.assignedTraces.join("、")} ${DISPLAY_MODE_LABELS[this.mode]}曲线，横轴为对数频率`);
+    this.mount(parts, `${this.assignedTraces.join("、")} ${DISPLAY_MODE_LABELS[this.mode]}曲线，横轴为${logLog ? "对数" : "线性"}频率`);
   }
 
   private renderPolarLike(): void {
@@ -503,33 +838,46 @@ export class ChartView {
       `<rect width="${this.width}" height="${this.height}" fill="${colors.background}"/>`,
       `<defs><clipPath id="${this.clipId}"><circle cx="${centerX}" cy="${centerY}" r="${radius}"/></clipPath></defs>`,
     ];
+    const labelHalo = `paint-order="stroke" stroke="${colors.background}" stroke-width="3" stroke-linejoin="round"`;
 
     if (this.mode === "smith") {
+      parts.push(`<text x="12" y="14" fill="${colors.muted}" font-size="10">虚线圆：|Γ|　阻抗：z = r + jx（归一化）</text>`);
       if (this.state.showGrid) {
+        for (const reflection of [0.2, 0.4, 0.6, 0.8, 1]) {
+          parts.push(`<circle data-reflection-circle="${reflection}" cx="${centerX}" cy="${centerY}" r="${radius * reflection}" fill="none" stroke="${colors.grid}" stroke-width="1" stroke-dasharray="3 3"/>`);
+          parts.push(`<text data-reflection-label x="${centerX + 5}" y="${centerY - radius * reflection - 4}" fill="${colors.muted}" font-size="9" ${labelHalo}>|Γ|=${reflection}</text>`);
+        }
         for (const resistance of [0, 0.2, 0.5, 1, 2, 5]) {
           const r = radius / (1 + resistance);
           const cx = centerX + radius * resistance / (1 + resistance);
-          parts.push(`<circle cx="${cx}" cy="${centerY}" r="${r}" fill="none" stroke="${colors.grid}" stroke-width="1"/>`);
-          if (resistance > 0) {
-            const labelX = x((resistance - 1) / (resistance + 1));
-            parts.push(`<text x="${labelX}" y="${centerY + 14}" text-anchor="middle" fill="${colors.muted}" font-size="10">${resistance}</text>`);
-          }
+          parts.push(`<circle data-resistance-circle="${resistance}" cx="${cx}" cy="${centerY}" r="${r}" fill="none" stroke="${colors.grid}" stroke-width="1"/>`);
+          const labelX = x((resistance - 1) / (resistance + 1)) + (resistance === 0 ? 4 : 0);
+          parts.push(`<text data-resistance-label x="${labelX}" y="${centerY + 14}" text-anchor="${resistance === 0 ? "start" : "middle"}" fill="${colors.muted}" font-size="9" ${labelHalo}>r=${resistance}</text>`);
         }
         parts.push(`<g clip-path="url(#${this.clipId})">`);
         for (const reactance of [0.2, 0.5, 1, 2, 5]) {
           for (const sign of [-1, 1]) {
+            const signedReactance = sign * reactance;
             const r = radius / reactance;
             const cy = centerY - sign * r;
-            parts.push(`<circle cx="${centerX + radius}" cy="${cy}" r="${r}" fill="none" stroke="${colors.grid}" stroke-width="1"/>`);
+            parts.push(`<circle data-reactance-circle="${signedReactance}" cx="${centerX + radius}" cy="${cy}" r="${r}" fill="none" stroke="${colors.grid}" stroke-width="1"/>`);
+            const real = (reactance ** 2 - 1) / (reactance ** 2 + 1);
+            const imag = 2 * signedReactance / (reactance ** 2 + 1);
+            const labelX = centerX + real * (radius - 10);
+            const labelY = centerY - imag * (radius - 10);
+            const anchor = real < -0.35 ? "start" : real > 0.35 ? "end" : "middle";
+            parts.push(`<text data-reactance-label x="${labelX}" y="${labelY}" text-anchor="${anchor}" fill="${colors.muted}" font-size="9" ${labelHalo}>x=${signedReactance > 0 ? "+" : ""}${signedReactance}</text>`);
           }
         }
         parts.push("</g>");
       }
       parts.push(`<line x1="${centerX - radius}" y1="${centerY}" x2="${centerX + radius}" y2="${centerY}" stroke="${colors.axis}" stroke-width="1"/>`);
     } else {
+      parts.push(`<text x="12" y="14" fill="${colors.muted}" font-size="10">半径：|Γ|　角度：∠Γ</text>`);
       if (this.state.showGrid) {
-        for (const ring of [0.25, 0.5, 0.75]) {
-          parts.push(`<circle cx="${centerX}" cy="${centerY}" r="${radius * ring}" fill="none" stroke="${colors.grid}" stroke-width="1"/>`);
+        for (const ring of [0.25, 0.5, 0.75, 1]) {
+          parts.push(`<circle data-reflection-circle="${ring}" cx="${centerX}" cy="${centerY}" r="${radius * ring}" fill="none" stroke="${colors.grid}" stroke-width="1"/>`);
+          parts.push(`<text data-reflection-label x="${centerX + 5}" y="${centerY - radius * ring - 4}" fill="${colors.muted}" font-size="9" ${labelHalo}>|Γ|=${ring}</text>`);
         }
         for (let angle = 0; angle < 360; angle += 30) {
           const radians = angle * Math.PI / 180;
@@ -538,7 +886,7 @@ export class ChartView {
           parts.push(`<line x1="${centerX}" y1="${centerY}" x2="${px}" y2="${py}" stroke="${colors.grid}" stroke-width="1"/>`);
           const labelX = centerX + Math.cos(radians) * (radius + 15);
           const labelY = centerY - Math.sin(radians) * (radius + 15) + 3;
-          parts.push(`<text x="${labelX}" y="${labelY}" text-anchor="middle" fill="${colors.muted}" font-size="10">${angle}°</text>`);
+          parts.push(`<text data-angle-label x="${labelX}" y="${labelY}" text-anchor="middle" fill="${colors.muted}" font-size="10">${angle}°</text>`);
         }
       }
       parts.push(`<line x1="${centerX - radius}" y1="${centerY}" x2="${centerX + radius}" y2="${centerY}" stroke="${colors.axis}" stroke-width="1"/>`);
@@ -549,22 +897,9 @@ export class ChartView {
     parts.push(`<g clip-path="url(#${this.clipId})">`);
     for (const trace of this.visibleTraces()) {
       const points = trace.points.map((point) => ({ x: x(point.real), y: y(point.imag) }));
-      this.screenPoints.push(...trace.points.map((point) => ({ frequency: point.frequency, x: x(point.real), y: y(point.imag) })));
       parts.push(`<path data-trace-path="${trace.id}" d="${pathFromPoints(points)}" fill="none" stroke="${colors.trace(trace.id)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`);
     }
     parts.push("</g>");
-
-    if (this.state.showCursor) {
-      const frequency = Math.min(
-        this.state.viewport.maxFrequency,
-        Math.max(this.state.viewport.minFrequency, this.state.cursorFrequency),
-      );
-      for (const trace of this.visibleTraces()) {
-        const point = complexAtFrequency(trace, frequency);
-        parts.push(`<circle cx="${x(point.real)}" cy="${y(point.imag)}" r="4" fill="${colors.background}" stroke="${colors.trace(trace.id)}" stroke-width="2"/>`);
-      }
-      parts.push(this.cursorReadout(this.geometry.right, this.geometry, frequency, colors));
-    }
 
     const description = this.mode === "smith" ? "史密斯圆阻抗轨迹" : "复数极坐标轨迹";
     this.mount(parts, `${this.assignedTraces.join("、")} ${description}`);
@@ -586,30 +921,107 @@ export class ChartView {
   private reading(trace: Trace, frequency: number): string {
     const point = complexAtFrequency(trace, frequency);
     const complex = `${point.real.toFixed(3)} ${point.imag >= 0 ? "+" : "−"} ${Math.abs(point.imag).toFixed(3)}j`;
-    if (this.mode === "xy-db") return `${valueAtFrequency(trace, frequency).toFixed(2)} dB`;
+    if ((this.mode === "xy-db" || this.mode === "xy-logdb")) return `${valueAtFrequency(trace, frequency).toFixed(2)} dB`;
     if (this.mode === "xy-complex" || this.mode === "smith") return complex;
     return `${quantityValue(point, "magnitude").toFixed(3)}  ∠ ${quantityValue(point, "phase").toFixed(1)}°`;
   }
 
-  private cursorReadout(
-    cursorX: number,
-    geometry: PlotGeometry,
-    frequency: number,
-    colors: ChartColors,
-  ): string {
-    const visible = this.visibleTraces();
-    if (visible.length === 0) return "";
-    const boxWidth = Math.max(116, Math.min(204, geometry.width - 12));
-    const boxHeight = 36 + visible.length * 20;
-    const preferredX = cursorX + 12 + boxWidth > geometry.right ? cursorX - boxWidth - 12 : cursorX + 12;
-    const boxX = Math.max(geometry.left + 6, Math.min(preferredX, geometry.right - boxWidth - 6));
-    const boxY = Math.max(6, Math.min(geometry.top + 8, this.height - boxHeight - 6));
-    const rows = visible
-      .map((trace, index) => {
-        return `<text x="${boxX + 10}" y="${boxY + 43 + index * 20}" fill="${colors.trace(trace.id)}" font-size="11" font-weight="600">${trace.label}</text><text x="${boxX + boxWidth - 10}" y="${boxY + 43 + index * 20}" text-anchor="end" fill="${colors.text}" font-size="11">${this.reading(trace, frequency)}</text>`;
-      })
-      .join("");
-    return `<g><rect x="${boxX}" y="${boxY}" width="${boxWidth}" height="${boxHeight}" rx="6" fill="${colors.panel}" stroke="${colors.axis}"/><text x="${boxX + 10}" y="${boxY + 21}" fill="${colors.muted}" font-size="11">${formatFrequency(frequency)}</text>${rows}</g>`;
+  private visibleMarkerTrace(marker: ChartMarker): Trace | undefined {
+    if (!this.xySeries().some((series) => series.quantity === marker.quantity)) return undefined;
+    return this.visibleTraces().find((trace) => trace.id === marker.traceId);
+  }
+
+  private deltaLabel(value: number, quantity: TraceQuantity): string {
+    const sign = value > 0 ? "+" : value < 0 ? "−" : "±";
+    const absolute = Math.abs(value);
+    const unit = quantity === "db" ? " dB" : quantity === "phase" ? "°" : "";
+    const digits = quantity === "db" ? 2 : quantity === "phase" ? 1 : 3;
+    return `${sign}${absolute.toFixed(digits)}${unit}`;
+  }
+
+  private deltaFrequencyLabel(value: number): string {
+    const sign = value > 0 ? "+" : value < 0 ? "−" : "±";
+    return `${sign}${formatFrequency(Math.abs(value))}`;
+  }
+
+  private renderMeasurements(colors: ChartColors): string {
+    const parts: string[] = [];
+    const halo = `class="measurement-text" paint-order="stroke" stroke="${colors.background}" stroke-width="4" stroke-linejoin="round"`;
+    if (this.state.showRulers) {
+      for (const ruler of this.state.rulers.rulers) {
+        const frequency = Math.min(
+          this.state.viewport.maxFrequency,
+          Math.max(this.state.viewport.minFrequency, ruler.frequency),
+        );
+        const rulerX = this.xForFrequency(frequency);
+        const selected = this.state.rulers.selectedRulerId === ruler.id;
+        parts.push(`<g data-vertical-line data-ruler-id="${ruler.id}" data-frequency="${frequency}" data-selected="${selected}" tabindex="0" role="button" aria-label="标尺 ${ruler.id} ${formatFrequency(frequency)}">
+          <line class="vertical-hit" x1="${rulerX}" y1="${this.geometry.top}" x2="${rulerX}" y2="${this.geometry.bottom}" stroke="transparent" stroke-width="16"/>
+          <line class="vertical-stroke" x1="${rulerX}" y1="${this.geometry.top}" x2="${rulerX}" y2="${this.geometry.bottom}" stroke="${selected ? colors.text : colors.muted}" stroke-width="1.2" stroke-dasharray="4 4"/>
+          <rect class="vertical-handle" x="${rulerX - 5}" y="${this.geometry.top - 4}" width="10" height="8" rx="2" fill="${selected ? colors.text : colors.muted}"/>
+        </g>`);
+        const readings = this.visibleTraces().flatMap((trace) => this.xySeries().map((series) => ({
+          trace,
+          series,
+          point: this.pointFor(trace, frequency, series.quantity),
+          labelY: 0,
+        }))).sort((a, b) => a.point.y - b.point.y);
+        const spacing = 15;
+        const minimumY = this.geometry.top + 12;
+        const maximumY = this.geometry.bottom - 5;
+        readings.forEach((reading, index) => {
+          reading.labelY = Math.max(
+            reading.point.y - 8,
+            index === 0 ? minimumY : readings[index - 1].labelY + spacing,
+          );
+        });
+        const overflow = readings.length > 0 ? readings[readings.length - 1].labelY - maximumY : 0;
+        if (overflow > 0) readings.forEach((reading) => { reading.labelY -= overflow; });
+        const underflow = readings.length > 0 ? minimumY - readings[0].labelY : 0;
+        if (underflow > 0) readings.forEach((reading) => { reading.labelY += underflow; });
+        const anchor = rulerX > this.geometry.right - 145 ? "end" : "start";
+        const labelX = rulerX + (anchor === "end" ? -8 : 8);
+        for (const { trace, series, point, labelY } of readings) {
+          const suffix = series.quantity === "real" ? " Re" : series.quantity === "imag" ? " Im" : series.quantity === "phase" ? " ∠" : "";
+          parts.push(`<circle cx="${rulerX}" cy="${point.y}" r="3.5" fill="${colors.background}" stroke="${colors.trace(trace.id)}" stroke-width="1.8" pointer-events="none"/>`);
+          parts.push(`<text data-vertical-reading data-ruler-id="${ruler.id}" data-trace-id="${trace.id}" x="${labelX}" y="${labelY}" text-anchor="${anchor}" fill="${colors.trace(trace.id)}" font-size="10" font-weight="600" ${halo} pointer-events="none">${trace.label}${suffix} ${this.formatQuantity(point.value, series.quantity)}</text>`);
+        }
+        const frequencyAnchor = rulerX > this.geometry.right - 90 ? "end" : "start";
+        const frequencyX = rulerX + (frequencyAnchor === "end" ? -8 : 8);
+        parts.push(`<text data-vertical-frequency data-ruler-id="${ruler.id}" x="${frequencyX}" y="${this.geometry.bottom + 37}" text-anchor="${frequencyAnchor}" fill="${colors.text}" font-size="11" font-weight="600" ${halo} pointer-events="none">R${ruler.id} · ${formatFrequency(frequency)}</text>`);
+      }
+    }
+
+    for (const marker of this.state.markers.markers) {
+      const trace = this.visibleMarkerTrace(marker);
+      if (!trace) continue;
+      const point = this.pointFor(trace, marker.frequency, marker.quantity);
+      const reference = markerById(this.state.markers, marker.pairId);
+      const referenceTrace = reference ? this.visibleMarkerTrace(reference) : undefined;
+      if (reference && referenceTrace && reference.quantity === marker.quantity) {
+        const referencePoint = this.pointFor(referenceTrace, reference.frequency, reference.quantity);
+        const deltaY = referencePoint.y + 18 > this.geometry.bottom ? referencePoint.y - 32 : referencePoint.y + 14;
+        parts.push(`<g data-marker-delta="${marker.id}" class="marker-delta" pointer-events="none">
+          <path d="M${referencePoint.x},${referencePoint.y} L${point.x},${referencePoint.y} L${point.x},${point.y}" fill="none" stroke="${colors.muted}" stroke-width="1" stroke-dasharray="4 3"/>
+          <text x="${(referencePoint.x + point.x) / 2}" y="${deltaY}" text-anchor="middle" fill="${colors.text}" font-size="10" ${halo}>Δf ${this.deltaFrequencyLabel(marker.frequency - reference.frequency)}</text>
+          <text x="${(referencePoint.x + point.x) / 2}" y="${deltaY + 13}" text-anchor="middle" fill="${colors.text}" font-size="10" ${halo}>Δy ${this.deltaLabel(point.value - referencePoint.value, marker.quantity)}</text>
+        </g>`);
+      }
+      const selected = this.state.markers.selectedMarkerId === marker.id;
+      const anchor = point.x > this.geometry.right - 150 ? "end" : "start";
+      const labelX = point.x + (anchor === "end" ? -10 : 10);
+      const labelY = point.y < this.geometry.top + 48 ? point.y + 18 : point.y - 42;
+      parts.push(`<g data-marker-id="${marker.id}" data-frequency="${marker.frequency}" data-pair-id="${marker.pairId ?? ""}" data-selected="${selected}" class="chart-marker" tabindex="0" role="button" aria-label="标点 ${marker.label} ${trace.label} ${formatFrequency(marker.frequency)}">
+        <circle class="marker-hit" cx="${point.x}" cy="${point.y}" r="14" fill="transparent"/>
+        <circle class="marker-point" cx="${point.x}" cy="${point.y}" r="${selected ? 5 : 4}" fill="${colors.background}" stroke="${colors.trace(trace.id)}" stroke-width="${selected ? 2.5 : 2}"/>
+        <g class="marker-label" pointer-events="none">
+          <text x="${labelX}" y="${labelY}" text-anchor="${anchor}" fill="${colors.trace(trace.id)}" font-size="11" font-weight="700" ${halo}>${marker.label} · ${trace.label}</text>
+          <text x="${labelX}" y="${labelY + 14}" text-anchor="${anchor}" fill="${colors.text}" font-size="10" ${halo}>${formatFrequency(marker.frequency)}</text>
+          <text data-marker-value x="${labelX}" y="${labelY + 28}" text-anchor="${anchor}" fill="${colors.text}" font-size="10" ${halo}>${this.formatQuantity(point.value, marker.quantity)}</text>
+        </g>
+      </g>`);
+    }
+    return parts.join("");
   }
 
   private colors(): ChartColors {
@@ -638,12 +1050,23 @@ export class ChartView {
     if (bounds.width === 0 || bounds.height === 0) return;
     const deltaX = (pan.clientX - pan.startClientX) * this.width / bounds.width;
     const deltaY = (pan.clientY - pan.startClientY) * this.height / bounds.height;
+    if (!pan.moved && (Math.abs(deltaX) > 0.1 || Math.abs(deltaY) > 0.1)) {
+      this.remember();
+      pan.moved = true;
+    }
     const source = pan.viewport;
     const next = { ...source };
     if (!this.state.frequencyLocked) {
-      const shift = deltaX / this.geometry.width * Math.log10(source.maxFrequency / source.minFrequency);
-      next.minFrequency = 10 ** (Math.log10(source.minFrequency) - shift);
-      next.maxFrequency = 10 ** (Math.log10(source.maxFrequency) - shift);
+      if (this.mode === "xy-logdb") {
+        const shift = deltaX / this.geometry.width * Math.log10(source.maxFrequency / source.minFrequency);
+        next.minFrequency = 10 ** (Math.log10(source.minFrequency) - shift);
+        next.maxFrequency = 10 ** (Math.log10(source.maxFrequency) - shift);
+      } else {
+        const range = source.maxFrequency - source.minFrequency;
+        const shift = deltaX / this.geometry.width * range;
+        next.minFrequency = Math.max(Number.MIN_VALUE, source.minFrequency - shift);
+        next.maxFrequency = next.minFrequency + range;
+      }
     }
     if (!this.state.valueLocked) {
       const shift = deltaY / this.geometry.height * (source.maxDb - source.minDb);
@@ -654,6 +1077,45 @@ export class ChartView {
     this.render();
     this.callbacks.onChange();
   };
+
+  private localPosition(event: MouseEvent): { x: number; y: number } | null {
+    const svg = this.svg;
+    if (!svg) return null;
+    const bounds = svg.getBoundingClientRect();
+    if (bounds.width === 0 || bounds.height === 0) return null;
+    return {
+      x: (event.clientX - bounds.left) * this.width / bounds.width,
+      y: (event.clientY - bounds.top) * this.height / bounds.height,
+    };
+  }
+
+  private updatePointer(event: MouseEvent): void {
+    const position = this.localPosition(event);
+    if (!position) return;
+    this.pointer = {
+      ...position,
+      inside: position.x >= this.geometry.left && position.x <= this.geometry.right
+        && position.y >= this.geometry.top && position.y <= this.geometry.bottom,
+    };
+  }
+
+  private updateMeasurement(event: PointerEvent): void {
+    const drag = this.measurementDrag;
+    if (!drag) return;
+    this.updatePointer(event);
+    const frequency = this.frequencyAtX(this.pointer.x);
+    if (!drag.moved) {
+      this.remember();
+      drag.moved = true;
+    }
+    if (drag.kind === "ruler" && drag.rulerId !== undefined) {
+      this.state.rulers = moveRuler(this.state.rulers, drag.rulerId, frequency);
+    } else if (drag.markerId !== undefined) {
+      this.state.markers = moveMarker(this.state.markers, drag.markerId, frequency);
+    }
+    this.render();
+    this.callbacks.onChange();
+  }
 
   private updateBoxPosition(event: PointerEvent): void {
     const box = this.boxZoom;
@@ -671,25 +1133,64 @@ export class ChartView {
 
   private handlePointerDown = (event: PointerEvent): void => {
     this.callbacks.onSelect();
-    if (!event.isPrimary || (event.button !== 0 && event.button !== 2) || this.pan || this.boxZoom || this.mode === "smith" || this.mode === "polar") return;
-    if (this.state.frequencyLocked && this.state.valueLocked) return;
-    if (event.target instanceof Element && event.target.closest(".axis-endpoint")) return;
-    const svg = this.svg;
-    if (!svg) return;
-    const bounds = svg.getBoundingClientRect();
-    const localX = (event.clientX - bounds.left) * this.width / bounds.width;
-    const localY = (event.clientY - bounds.top) * this.height / bounds.height;
-    if (
-      localX < this.geometry.left || localX > this.geometry.right
-      || localY < this.geometry.top || localY > this.geometry.bottom
-    ) return;
+    if (!event.isPrimary || (event.button !== 0 && event.button !== 2) || this.pan || this.boxZoom || this.measurementDrag) return;
+    this.updatePointer(event);
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(".axis-endpoint")) return;
+
+    const markerElement = target?.closest<SVGElement>("[data-marker-id]");
+    const markerId = Number(markerElement?.dataset.markerId);
+    const marker = markerById(this.state.markers, Number.isFinite(markerId) ? markerId : null);
+    if (marker) {
+      this.state.markers = selectMarker(this.state.markers, marker.id);
+      this.state.rulers = selectRuler(this.state.rulers, null);
+      this.render();
+      this.callbacks.onChange();
+      if (event.button === 2) {
+        this.callbacks.onEditMarker(marker.id);
+      } else {
+        this.measurementDrag = { pointerId: event.pointerId, kind: "marker", markerId: marker.id, moved: false };
+        this.container.classList.add("is-measurement-dragging");
+        this.container.setPointerCapture(event.pointerId);
+      }
+      event.preventDefault();
+      return;
+    }
+
+    const rulerElement = target?.closest<SVGElement>("[data-vertical-line]");
+    const rulerId = Number(rulerElement?.dataset.rulerId);
+    const ruler = rulerById(this.state.rulers, Number.isFinite(rulerId) ? rulerId : null);
+    if (ruler && this.state.showRulers) {
+      this.state.rulers = selectRuler(this.state.rulers, ruler.id);
+      this.state.markers = selectMarker(this.state.markers, null);
+      if (event.button === 2) {
+        this.removeRuler(ruler.id);
+      } else {
+        this.render();
+        this.callbacks.onChange();
+        this.measurementDrag = { pointerId: event.pointerId, kind: "ruler", rulerId: ruler.id, moved: false };
+        this.container.classList.add("is-measurement-dragging");
+        this.container.setPointerCapture(event.pointerId);
+      }
+      event.preventDefault();
+      return;
+    }
+
+    if (this.state.rulers.selectedRulerId !== null || this.state.markers.selectedMarkerId !== null) {
+      this.state.rulers = selectRuler(this.state.rulers, null);
+      this.state.markers.selectedMarkerId = null;
+      this.render();
+      this.callbacks.onChange();
+    }
+    if (this.mode === "smith" || this.mode === "polar" || (this.state.frequencyLocked && this.state.valueLocked)) return;
+    if (!this.pointer.inside) return;
     if (event.button === 2) {
       this.boxZoom = {
         pointerId: event.pointerId,
-        startX: localX,
-        startY: localY,
-        currentX: localX,
-        currentY: localY,
+        startX: this.pointer.x,
+        startY: this.pointer.y,
+        currentX: this.pointer.x,
+        currentY: this.pointer.y,
         viewport: { ...this.state.viewport },
       };
       this.container.classList.add("is-box-zooming");
@@ -701,6 +1202,7 @@ export class ChartView {
         clientX: event.clientX,
         clientY: event.clientY,
         viewport: { ...this.state.viewport },
+        moved: false,
       };
       this.container.classList.add("is-panning");
     }
@@ -709,6 +1211,12 @@ export class ChartView {
   };
 
   private handlePointerMove = (event: PointerEvent): void => {
+    this.updatePointer(event);
+    if (this.measurementDrag?.pointerId === event.pointerId) {
+      this.updateMeasurement(event);
+      event.preventDefault();
+      return;
+    }
     if (this.boxZoom?.pointerId === event.pointerId) {
       this.updateBoxPosition(event);
       event.preventDefault();
@@ -724,36 +1232,11 @@ export class ChartView {
       event.preventDefault();
       cancelAnimationFrame(this.frame);
       this.frame = requestAnimationFrame(this.updatePan);
-      return;
     }
-    if (!this.state.showCursor || (event.target instanceof Element && event.target.closest(".axis-endpoint"))) return;
-    cancelAnimationFrame(this.frame);
-    this.frame = requestAnimationFrame(() => {
-      const svg = this.svg;
-      if (!svg) return;
-      const bounds = svg.getBoundingClientRect();
-      if (bounds.width === 0 || bounds.height === 0) return;
-      const localX = (event.clientX - bounds.left) * this.width / bounds.width;
-      const localY = (event.clientY - bounds.top) * this.height / bounds.height;
-      if (this.mode === "smith" || this.mode === "polar") {
-        let nearest: ScreenPoint | undefined;
-        let distance = Infinity;
-        for (const point of this.screenPoints) {
-          const candidate = (point.x - localX) ** 2 + (point.y - localY) ** 2;
-          if (candidate < distance) {
-            distance = candidate;
-            nearest = point;
-          }
-        }
-        if (nearest) this.state.cursorFrequency = nearest.frequency;
-      } else {
-        const ratio = Math.min(1, Math.max(0, (localX - this.geometry.left) / this.geometry.width));
-        const { minFrequency, maxFrequency } = this.state.viewport;
-        this.state.cursorFrequency = 10 ** (Math.log10(minFrequency) + ratio * Math.log10(maxFrequency / minFrequency));
-      }
-      this.render();
-      this.callbacks.onChange();
-    });
+  };
+
+  private handlePointerLeave = (): void => {
+    if (!this.measurementDrag) this.pointer.inside = false;
   };
 
   private finishBoxZoom(event: PointerEvent): void {
@@ -772,10 +1255,18 @@ export class ChartView {
       if (valid) {
         next = { ...box.viewport };
         if (!this.state.frequencyLocked) {
-          const logMin = Math.log10(box.viewport.minFrequency);
-          const logRange = Math.log10(box.viewport.maxFrequency / box.viewport.minFrequency);
-          next.minFrequency = 10 ** (logMin + (left - this.geometry.left) / this.geometry.width * logRange);
-          next.maxFrequency = 10 ** (logMin + (right - this.geometry.left) / this.geometry.width * logRange);
+          const startRatio = (left - this.geometry.left) / this.geometry.width;
+          const endRatio = (right - this.geometry.left) / this.geometry.width;
+          if (this.mode === "xy-logdb") {
+            const logMin = Math.log10(box.viewport.minFrequency);
+            const logRange = Math.log10(box.viewport.maxFrequency / box.viewport.minFrequency);
+            next.minFrequency = 10 ** (logMin + startRatio * logRange);
+            next.maxFrequency = 10 ** (logMin + endRatio * logRange);
+          } else {
+            const range = box.viewport.maxFrequency - box.viewport.minFrequency;
+            next.minFrequency = box.viewport.minFrequency + startRatio * range;
+            next.maxFrequency = box.viewport.minFrequency + endRatio * range;
+          }
         }
         if (!this.state.valueLocked) {
           const valueRange = box.viewport.maxDb - box.viewport.minDb;
@@ -788,8 +1279,11 @@ export class ChartView {
     this.container.classList.remove("is-box-zooming");
     if (this.container.hasPointerCapture(event.pointerId)) this.container.releasePointerCapture(event.pointerId);
     if (next) {
+      this.remember();
       this.state.viewport = next;
-      this.state.cursorFrequency = Math.min(next.maxFrequency, Math.max(next.minFrequency, this.state.cursorFrequency));
+      for (const ruler of this.state.rulers.rulers) {
+        ruler.frequency = Math.min(next.maxFrequency, Math.max(next.minFrequency, ruler.frequency));
+      }
     }
     this.render();
     if (next) this.callbacks.onChange();
@@ -798,6 +1292,13 @@ export class ChartView {
   private handlePointerEnd = (event: PointerEvent): void => {
     if (this.boxZoom?.pointerId === event.pointerId) {
       this.finishBoxZoom(event);
+      return;
+    }
+    if (this.measurementDrag?.pointerId === event.pointerId) {
+      this.updateMeasurement(event);
+      this.measurementDrag = null;
+      if (this.container.hasPointerCapture(event.pointerId)) this.container.releasePointerCapture(event.pointerId);
+      this.container.classList.remove("is-measurement-dragging");
       return;
     }
     if (this.pan?.pointerId !== event.pointerId) return;
@@ -828,16 +1329,63 @@ export class ChartView {
   private handleKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "Enter" && event.key !== " ") return;
     const target = this.axisTarget(event.target);
-    if (!target) return;
-    event.preventDefault();
-    event.stopPropagation();
-    this.callbacks.onSelect();
-    this.callbacks.onEditAxis(target.axis, target.bound);
+    if (target) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.callbacks.onSelect();
+      this.callbacks.onEditAxis(target.axis, target.bound);
+      return;
+    }
+    const markerElement = event.target instanceof Element
+      ? event.target.closest<SVGElement>("[data-marker-id]")
+      : null;
+    const markerId = Number(markerElement?.dataset.markerId);
+    if (markerById(this.state.markers, Number.isFinite(markerId) ? markerId : null)) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.state.markers = selectMarker(this.state.markers, markerId);
+      this.callbacks.onEditMarker(markerId);
+      return;
+    }
+    const rulerElement = event.target instanceof Element
+      ? event.target.closest<SVGElement>("[data-vertical-line]")
+      : null;
+    const rulerId = Number(rulerElement?.dataset.rulerId);
+    if (rulerById(this.state.rulers, Number.isFinite(rulerId) ? rulerId : null)) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.state.rulers = selectRuler(this.state.rulers, rulerId);
+      this.callbacks.onEditRuler(rulerId);
+    }
   };
 
   private handleWheel = (event: WheelEvent): void => {
     event.preventDefault();
     this.callbacks.onSelect();
+    const xyMode = this.mode !== "smith" && this.mode !== "polar";
+    const selectedMarker = xyMode ? markerById(this.state.markers, this.state.markers.selectedMarkerId) : undefined;
+    const selectedRuler = xyMode && this.state.showRulers
+      ? rulerById(this.state.rulers, this.state.rulers.selectedRulerId)
+      : undefined;
+    if (selectedMarker || selectedRuler) {
+      const current = selectedMarker?.frequency ?? selectedRuler?.frequency ?? 0;
+      const direction = event.deltaY < 0 ? 1 : -1;
+      const candidate = this.mode === "xy-logdb"
+        ? current * (direction > 0 ? 1.03 : 1 / 1.03)
+        : current + direction * (this.state.viewport.maxFrequency - this.state.viewport.minFrequency) / 100;
+      const frequency = Math.min(
+        this.state.viewport.maxFrequency,
+        Math.max(this.state.viewport.minFrequency, candidate),
+      );
+      if (frequency !== current) {
+        this.remember();
+        if (selectedMarker) this.state.markers = moveMarker(this.state.markers, selectedMarker.id, frequency);
+        else if (selectedRuler) this.state.rulers = moveRuler(this.state.rulers, selectedRuler.id, frequency);
+        this.render();
+        this.callbacks.onChange();
+      }
+      return;
+    }
     this.zoom(event.deltaY > 0 ? 1.12 : 0.88);
   };
 }

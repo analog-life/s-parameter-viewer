@@ -21,8 +21,8 @@ export function parseEngineeringValue(input: string): number {
     scale = scales[prefix];
     suffix = suffix.slice(1).trim();
   }
-  if (suffix && !["hz", "db"].includes(suffix.toLowerCase())) {
-    throw new Error("仅支持 u、m、k、M、G 前缀，以及可选的 Hz 或 dB 单位。");
+  if (suffix && !["hz", "db", "°"].includes(suffix.toLowerCase())) {
+    throw new Error("仅支持 u、m、k、M、G 前缀，以及可选的 Hz、dB 或 ° 单位。");
   }
 
   const value = Number(match[1]) * scale;

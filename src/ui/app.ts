@@ -25,6 +25,7 @@ import {
 import { createDemoTraces } from "../core/chart/demo";
 import { parseEngineeringValue } from "../core/chart/engineering";
 import { formatFrequency, type TraceId } from "../core/chart/model";
+import type { MarkerKind } from "../core/chart/markers";
 import { traceColor } from "../core/chart/palette";
 import {
   DISPLAY_MODE_LABELS,
@@ -34,10 +35,24 @@ import {
   type DisplayMode,
   type PlotLayout,
 } from "../core/chart/layout";
+import {
+  transformToMixedMode,
+  type MixedModeConfig,
+  type MixedModeData,
+  type SingleEndedData,
+} from "../core/mixed-mode";
 import { parseTouchstone } from "../core/touchstone/parser";
 import { ChartView, type AxisBound, type AxisKind } from "./chart";
+import {
+  defaultMixedModeConfig,
+  defaultMixedModePlots,
+  mixedModeMapping,
+  pairingRowsMarkup,
+  readPairingConfig,
+} from "./mixed-mode";
 
 type ThemeMode = "system" | "light" | "dark";
+type ParameterMode = "single-ended" | "mixed-mode";
 type MenuEntry =
   | { separator: true }
   | { label: string; action: string; shortcut?: string; checked?: boolean; radio?: boolean };
@@ -111,10 +126,15 @@ const shell = `
           { label: "首选项…", action: "preferences", shortcut: "Ctrl+," },
         ])}
         ${menu("edit", "编辑", [
+          { label: "撤销当前子图上一步操作", action: "undo", shortcut: "U" },
           { label: "复制当前读数", action: "copy-reading", shortcut: "Ctrl+Shift+C" },
           { label: "重置视图", action: "fit", shortcut: "Ctrl+R" },
         ])}
         ${menu("chart", "图表", [
+          { label: "单端 S 参数", action: "parameter-single-ended", checked: true, radio: true },
+          { label: "混合模 S 参数", action: "parameter-mixed-mode", checked: false, radio: true },
+          { label: "端口配对…", action: "pair-ports" },
+          { separator: true },
           { label: "单图（1）", action: "layout-1", shortcut: "Ctrl+1", checked: true, radio: true },
           { label: "左右分栏（1 × 2）", action: "layout-1x2", shortcut: "Ctrl+2", checked: false, radio: true },
           { label: "上下分栏（2 × 1）", action: "layout-2x1", shortcut: "Ctrl+3", checked: false, radio: true },
@@ -130,7 +150,7 @@ const shell = `
         ${menu("view", "视图", [
           { label: "放大", action: "zoom-in", shortcut: "Ctrl++" },
           { label: "缩小", action: "zoom-out", shortcut: "Ctrl+−" },
-          { label: "适应窗口", action: "fit", shortcut: "Ctrl+0" },
+          { label: "适应窗口", action: "fit", shortcut: "F" },
           { separator: true },
           { label: "修改横坐标范围…", action: "edit-frequency-range" },
           { label: "修改纵坐标范围…", action: "edit-value-range" },
@@ -138,7 +158,8 @@ const shell = `
           { label: "锁定纵轴范围", action: "lock-value", checked: false },
           { separator: true },
           { label: "显示网格", action: "toggle-grid", shortcut: "G", checked: true },
-          { label: "测量游标", action: "toggle-cursor", shortcut: "M", checked: true },
+          { label: "添加标尺", action: "add-ruler", shortcut: "V" },
+          { label: "显示所有标尺", action: "toggle-cursor", checked: true },
           { label: "显示图例", action: "toggle-legend", shortcut: "L", checked: true },
           { separator: true },
           { label: "切换浅色／深色", action: "theme", shortcut: "T" },
@@ -164,6 +185,17 @@ const shell = `
         ${toolButton("layout-2x2", "grid-2-x-2", "四宫格（Ctrl+4）", false)}
       </div>
       <span class="toolbar-separator" aria-hidden="true"></span>
+      <div class="tool-group" aria-label="S 参数模式">
+        <label class="display-control parameter-mode-control" title="切换单端与混合模 S 参数">
+          <i data-lucide="activity" aria-hidden="true"></i>
+          <select id="parameter-mode" aria-label="S 参数模式">
+            <option value="single-ended">单端</option>
+            <option value="mixed-mode">混合模</option>
+          </select>
+          <i class="select-chevron" data-lucide="chevron-down" aria-hidden="true"></i>
+        </label>
+        ${toolButton("pair-ports", "settings", "配置单端端口与差分对")}
+      </div>
       <label class="display-control" title="切换当前子图的显示形式">
         <i data-lucide="chart-spline" aria-hidden="true"></i>
         <select id="display-mode" aria-label="当前子图显示形式">${displayOptions}</select>
@@ -173,7 +205,7 @@ const shell = `
       <div class="tool-group">
         ${toolButton("zoom-out", "zoom-out", "缩小")}
         ${toolButton("zoom-in", "zoom-in", "放大")}
-        ${toolButton("fit", "maximize", "适应窗口（Ctrl+0）")}
+        ${toolButton("fit", "maximize", "适应窗口（F）")}
       </div>
       <span class="toolbar-separator" aria-hidden="true"></span>
       <div class="tool-group" aria-label="坐标范围锁定">
@@ -183,7 +215,7 @@ const shell = `
       <span class="toolbar-separator" aria-hidden="true"></span>
       <div class="tool-group">
         ${toolButton("toggle-grid", "grid-2-x-2", "显示或隐藏网格（G）", true)}
-        ${toolButton("toggle-cursor", "crosshair", "显示或隐藏测量游标（M）", true)}
+        ${toolButton("toggle-cursor", "crosshair", "显示或隐藏当前子图的所有标尺", true)}
         ${toolButton("toggle-legend", "list-checks", "显示或隐藏图例（L）", true)}
       </div>
       <div class="toolbar-spacer"></div>
@@ -204,6 +236,7 @@ const shell = `
               <span id="active-plot-label" class="parameter-tag">子图 1 · XY · dB</span>
             </div>
             <p><span class="demo-dot" aria-hidden="true"></span><span id="dataset-description">演示网络 · 2 端口 · 50 Ω</span></p>
+            <p id="port-mapping" class="port-mapping" hidden></p>
           </div>
           <p class="selection-hint">单击子图将其选中，再切换显示形式</p>
         </div>
@@ -260,6 +293,25 @@ const shell = `
     <div class="dialog-actions"><button class="primary-button" type="button" data-action="close-trace-dialog">完成</button></div>
   </dialog>
 
+  <dialog id="pairing-dialog" class="pairing-dialog" aria-labelledby="pairing-title">
+    <form id="pairing-form" novalidate>
+      <div class="dialog-heading">
+        <div><span class="dialog-icon"><i data-lucide="settings" aria-hidden="true"></i></span><h2 id="pairing-title">端口配对</h2></div>
+        <button class="dialog-close" type="button" data-action="close-pairing" aria-label="关闭端口配对"><i data-lucide="x" aria-hidden="true"></i></button>
+      </div>
+      <p id="pairing-description" class="trace-dialog-intro"></p>
+      <div class="pairing-toolbar">
+        <button type="button" data-pairing-add="single"><i data-lucide="plus" aria-hidden="true"></i>单端端口</button>
+        <button type="button" data-pairing-add="pair"><i data-lucide="plus" aria-hidden="true"></i>差分对</button>
+        <button type="button" data-action="pairing-default">恢复默认</button>
+      </div>
+      <div id="pairing-rows" class="pairing-rows"></div>
+      <p class="dialog-note">每个物理端口只能使用一次。差模参考阻抗为 2Z0，共模为 Z0/2；应用后切换为混合模视图。</p>
+      <p id="pairing-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" data-action="close-pairing">取消</button><button class="primary-button" type="submit">应用并查看混合模</button></div>
+    </form>
+  </dialog>
+
   <dialog id="axis-range-dialog" aria-labelledby="axis-range-title">
     <form id="axis-range-form" novalidate>
       <div class="dialog-heading">
@@ -279,6 +331,26 @@ const shell = `
     </form>
   </dialog>
 
+  <dialog id="marker-dialog" aria-labelledby="marker-dialog-title">
+    <form id="marker-form" novalidate>
+      <div class="dialog-heading">
+        <div><span class="dialog-icon"><i data-lucide="crosshair" aria-hidden="true"></i></span><h2 id="marker-dialog-title">编辑标点</h2></div>
+        <button class="dialog-close" type="button" data-action="close-marker" aria-label="关闭标点编辑"><i data-lucide="x" aria-hidden="true"></i></button>
+      </div>
+      <p id="marker-description" class="trace-dialog-intro"></p>
+      <label class="axis-input-label" for="marker-frequency">频率
+        <input id="marker-frequency" name="marker-frequency" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" required />
+      </label>
+      <label id="marker-value-field" class="axis-input-label" for="marker-value"><span id="marker-value-caption">值</span>
+        <input id="marker-value" name="marker-value" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" />
+      </label>
+      <p id="marker-reading" class="dialog-note marker-reading"></p>
+      <p id="marker-input-note" class="dialog-note">频率和值支持 u、m、k、M、G 工程前缀。修改值时自动定位到最近的曲线等值点；无交点时移动到左端。</p>
+      <p id="marker-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions marker-actions"><button type="button" class="danger-button" data-action="delete-marker">删除标点</button><span></span><button type="button" data-action="close-marker">取消</button><button class="primary-button" type="submit">应用</button></div>
+    </form>
+  </dialog>
+
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 `;
 
@@ -295,18 +367,37 @@ export function renderApp(root: HTMLElement): void {
   const chartGrid = requiredElement<HTMLElement>("#chart-grid");
   const fileInput = requiredElement<HTMLInputElement>("#file-input");
   const displaySelect = requiredElement<HTMLSelectElement>("#display-mode");
+  const parameterModeSelect = requiredElement<HTMLSelectElement>("#parameter-mode");
   const preferencesDialog = requiredElement<HTMLDialogElement>("#preferences-dialog");
   const infoDialog = requiredElement<HTMLDialogElement>("#info-dialog");
   const traceDialog = requiredElement<HTMLDialogElement>("#trace-dialog");
   const traceSearchInput = requiredElement<HTMLInputElement>("#trace-search");
   const traceOptions = requiredElement<HTMLElement>("#trace-options");
+  const pairingDialog = requiredElement<HTMLDialogElement>("#pairing-dialog");
+  const pairingForm = requiredElement<HTMLFormElement>("#pairing-form");
+  const pairingRows = requiredElement<HTMLElement>("#pairing-rows");
+  const pairingError = requiredElement<HTMLElement>("#pairing-error");
   const axisRangeDialog = requiredElement<HTMLDialogElement>("#axis-range-dialog");
   const axisRangeForm = requiredElement<HTMLFormElement>("#axis-range-form");
   const axisRangeInput = requiredElement<HTMLInputElement>("#axis-range-input");
   const axisRangeMaxField = requiredElement<HTMLLabelElement>("#axis-range-max-field");
   const axisRangeMaxInput = requiredElement<HTMLInputElement>("#axis-range-max-input");
   const axisRangeError = requiredElement<HTMLElement>("#axis-range-error");
-  let traces = createDemoTraces();
+  const markerDialog = requiredElement<HTMLDialogElement>("#marker-dialog");
+  const markerForm = requiredElement<HTMLFormElement>("#marker-form");
+  const markerFrequencyInput = requiredElement<HTMLInputElement>("#marker-frequency");
+  const markerValueField = requiredElement<HTMLLabelElement>("#marker-value-field");
+  const markerValueInput = requiredElement<HTMLInputElement>("#marker-value");
+  const markerError = requiredElement<HTMLElement>("#marker-error");
+  const demoTraces = createDemoTraces();
+  let sourceData: SingleEndedData = { portCount: 2, referenceResistance: 50, traces: demoTraces };
+  let mixedModeConfig = defaultMixedModeConfig(sourceData.portCount);
+  let mixedModeData: MixedModeData | null = null;
+  let pairingDraft: MixedModeConfig = { ports: [] };
+  let parameterMode: ParameterMode = "single-ended";
+  let currentFileName = "演示网络";
+  let currentPointCount = demoTraces[0].points.length;
+  let traces = demoTraces;
   let traceMetadata = new Map(traces.map((trace) => [trace.id, trace]));
 
   let charts: ChartView[] = [];
@@ -314,6 +405,7 @@ export function renderApp(root: HTMLElement): void {
   let activePlotIndex = 0;
   let traceDialogPlotIndex = 0;
   let axisEdit: { chart: ChartView; axis: AxisKind; bound: AxisBound | "both" } | null = null;
+  let markerEdit: { chart: ChartView; id: number; kind: "marker" | "ruler" } | null = null;
   let showLegend = true;
   let openMenu: string | null = null;
   let toastTimer = 0;
@@ -414,7 +506,7 @@ export function renderApp(root: HTMLElement): void {
     if (!chart) return;
     const states: Record<string, boolean> = {
       "toggle-grid": chart.state.showGrid,
-      "toggle-cursor": chart.state.showCursor,
+      "toggle-cursor": chart.state.showRulers,
       "toggle-legend": showLegend,
       "lock-frequency": chart.state.frequencyLocked,
       "lock-value": chart.state.valueLocked,
@@ -422,6 +514,14 @@ export function renderApp(root: HTMLElement): void {
     for (const [action, active] of Object.entries(states)) syncChoice(action, active);
     for (const layout of LAYOUT_ORDER) syncChoice(`layout-${layout}`, layout === currentLayout);
     for (const mode of DISPLAY_MODE_ORDER) syncChoice(`mode-${mode}`, mode === chart.mode);
+    syncChoice("parameter-single-ended", parameterMode === "single-ended");
+    syncChoice("parameter-mixed-mode", parameterMode === "mixed-mode");
+    parameterModeSelect.value = parameterMode;
+    const mapping = requiredElement<HTMLElement>("#port-mapping");
+    mapping.hidden = parameterMode !== "mixed-mode" || !mixedModeData;
+    mapping.textContent = mixedModeData && parameterMode === "mixed-mode"
+      ? `端口映射：${mixedModeMapping(mixedModeData)}`
+      : "";
 
     root.querySelectorAll<HTMLElement>(".legend").forEach((legend) => {
       legend.toggleAttribute("hidden", !showLegend);
@@ -441,10 +541,11 @@ export function renderApp(root: HTMLElement): void {
     charts.forEach((item, index) => {
       const label = root.querySelector<HTMLElement>(`[data-mode-label="${index}"]`);
       if (label) label.textContent = DISPLAY_MODE_LABELS[item.mode];
+      const labels = item.traceIds.map(traceLabel);
       const title = root.querySelector<HTMLElement>(`[data-plot-title="${index}"]`);
-      if (title) title.textContent = item.traceIds.length > 0 ? item.traceIds.join(" · ") : "空子图";
+      if (title) title.textContent = labels.length > 0 ? labels.join(" · ") : "空子图";
       const panel = root.querySelector<HTMLElement>(`.subplot[data-plot-index="${index}"]`);
-      panel?.setAttribute("aria-label", `子图 ${index + 1}：${item.traceIds.join("、") || "空"}`);
+      panel?.setAttribute("aria-label", `子图 ${index + 1}：${labels.join("、") || "空"}`);
     });
     displaySelect.value = chart.mode;
     const activeLabel = root.querySelector<HTMLElement>("#active-plot-label");
@@ -454,13 +555,32 @@ export function renderApp(root: HTMLElement): void {
       range.textContent = `${formatFrequency(chart.state.viewport.minFrequency)} – ${formatFrequency(chart.state.viewport.maxFrequency)}`;
     }
     const cursor = root.querySelector<HTMLElement>("#cursor-status");
-    if (cursor) cursor.textContent = chart.state.showCursor ? chart.cursorText() : "测量游标已关闭";
+    const selectedMarker = chart.state.markers.selectedMarkerId === null
+      ? null
+      : chart.markerDetails(chart.state.markers.selectedMarkerId);
+    const selectedRulerId = chart.state.rulers.selectedRulerId;
+    const selectedRulerFrequency = selectedRulerId === null ? null : chart.rulerFrequency(selectedRulerId);
+    if (cursor) {
+      cursor.textContent = chart.traceIds.length === 0
+        ? "当前子图未添加曲线"
+        : selectedMarker
+          ? `${selectedMarker.label} · ${selectedMarker.traceLabel} · ${formatFrequency(selectedMarker.frequency)} · ${selectedMarker.valueLabel} · Q 编辑 · Del 删除`
+          : selectedRulerFrequency !== null
+            ? `标尺 ${selectedRulerId} · ${formatFrequency(selectedRulerFrequency)} · Q 编辑 · Del／右键删除`
+            : chart.state.showRulers && chart.state.rulers.rulers.length > 0
+              ? chart.cursorText()
+              : "V 添加标尺 · M／D 标点 · A／B 配对";
+    }
   }
 
   function selectPlot(index: number): void {
     if (!charts[index] || activePlotIndex === index) return;
     activePlotIndex = index;
     syncChartUi();
+  }
+
+  function traceLabel(id: TraceId): string {
+    return traceMetadata.get(id)?.label ?? id;
   }
 
   function traceSwatch(id: TraceId): string {
@@ -471,11 +591,12 @@ export function renderApp(root: HTMLElement): void {
   function legendMarkup(plotIndex: number, traceIds: TraceId[]): string {
     return traceIds.map((id) => {
       const trace = traceMetadata.get(id);
+      const label = traceLabel(id);
       return `<span class="legend-item" data-trace-item="${id}">
-        <button type="button" class="trace-remove" data-plot-index="${plotIndex}" data-remove-trace="${id}" aria-label="从子图 ${plotIndex + 1} 删除 ${id}" title="从当前子图删除 ${id}"><i data-lucide="x" aria-hidden="true"></i></button>
-        <button type="button" class="trace-toggle" data-plot-index="${plotIndex}" data-trace="${id}" aria-pressed="true" title="显示或隐藏 ${id}（${trace?.description ?? id}）">
+        <button type="button" class="trace-remove" data-plot-index="${plotIndex}" data-remove-trace="${id}" aria-label="从子图 ${plotIndex + 1} 删除 ${label}" title="从当前子图删除 ${label}"><i data-lucide="x" aria-hidden="true"></i></button>
+        <button type="button" class="trace-toggle" data-plot-index="${plotIndex}" data-trace="${id}" aria-pressed="true" title="显示或隐藏 ${label}（${trace?.description ?? label}）">
           ${traceSwatch(id)}
-          <span><strong>${id}</strong><small>${trace?.description ?? ""}</small></span>
+          <span><strong>${label}</strong><small>${trace?.description ?? ""}</small></span>
         </button>
       </span>`;
     }).join("");
@@ -539,7 +660,7 @@ export function renderApp(root: HTMLElement): void {
         : endpoint === "min" ? chart.state.viewport.minDb : chart.state.viewport.maxDb;
       return axis === "frequency"
         ? formatFrequency(value)
-        : `${Number(value.toPrecision(10))}${chart.mode === "xy-db" ? " dB" : ""}`;
+        : `${Number(value.toPrecision(10))}${chart.mode === "xy-db" || chart.mode === "xy-logdb" ? " dB" : ""}`;
     };
     requiredElement<HTMLElement>("#axis-range-min-caption").textContent = editingBoth ? "最小值" : "坐标数值";
     axisRangeInput.value = formatBound(bound === "max" ? "max" : "min");
@@ -557,17 +678,134 @@ export function renderApp(root: HTMLElement): void {
     });
   }
 
+  function openMarkerEditor(chart: ChartView, id: number): void {
+    const details = chart.markerDetails(id);
+    if (!details) {
+      toast("找不到要编辑的标点。");
+      return;
+    }
+    markerEdit = { chart, id, kind: "marker" };
+    requiredElement<HTMLElement>("#marker-dialog-title").textContent = `编辑标点 ${details.label}`;
+    requiredElement<HTMLElement>("#marker-description").textContent =
+      `${details.traceLabel} · ${details.quantity} · 可修改频率，或输入值以寻找最近的曲线等值点。`;
+    requiredElement<HTMLElement>("#marker-reading").textContent = `当前读数：${details.valueLabel}`;
+    const unit = details.quantity === "db" ? "dB" : details.quantity === "phase" ? "°" : "";
+    requiredElement<HTMLElement>("#marker-value-caption").textContent = `值${unit ? `（${unit}）` : ""}`;
+    requiredElement<HTMLElement>("#marker-input-note").textContent =
+      "频率和值支持 u、m、k、M、G 工程前缀。修改值时自动定位到最近的曲线等值点；无交点时移动到左端。";
+    requiredElement<HTMLButtonElement>('[data-action="delete-marker"]').textContent = "删除标点";
+    markerValueField.hidden = false;
+    markerValueInput.required = true;
+    markerFrequencyInput.value = formatFrequency(details.frequency);
+    markerValueInput.value = details.valueLabel;
+    markerValueInput.dataset.dirty = "false";
+    markerError.hidden = true;
+    markerError.textContent = "";
+    markerFrequencyInput.removeAttribute("aria-invalid");
+    markerValueInput.removeAttribute("aria-invalid");
+    markerDialog.showModal();
+    requestAnimationFrame(() => {
+      markerFrequencyInput.focus();
+      markerFrequencyInput.select();
+    });
+  }
+
+  function openRulerEditor(chart: ChartView, id: number): void {
+    const frequency = chart.rulerFrequency(id);
+    if (frequency === null) {
+      toast("找不到要编辑的标尺。");
+      return;
+    }
+    markerEdit = { chart, id, kind: "ruler" };
+    requiredElement<HTMLElement>("#marker-dialog-title").textContent = `编辑标尺 ${id}`;
+    requiredElement<HTMLElement>("#marker-description").textContent = "调整标尺的频率位置；删除标尺不会影响其他标尺或标点。";
+    requiredElement<HTMLElement>("#marker-reading").textContent = `当前频率：${formatFrequency(frequency)}`;
+    requiredElement<HTMLElement>("#marker-input-note").textContent =
+      "支持 u、m、k、M、G 工程前缀和 Hz 单位。频率须位于当前横轴范围内。";
+    requiredElement<HTMLButtonElement>('[data-action="delete-marker"]').textContent = "删除标尺";
+    markerValueField.hidden = true;
+    markerValueInput.required = false;
+    markerFrequencyInput.value = formatFrequency(frequency);
+    markerError.hidden = true;
+    markerError.textContent = "";
+    markerFrequencyInput.removeAttribute("aria-invalid");
+    markerDialog.showModal();
+    requestAnimationFrame(() => {
+      markerFrequencyInput.focus();
+      markerFrequencyInput.select();
+    });
+  }
+
+  function updateParameterDataset(): void {
+    traces = parameterMode === "mixed-mode" && mixedModeData ? mixedModeData.traces : [...sourceData.traces];
+    traceMetadata = new Map(traces.map((trace) => [trace.id, trace]));
+    activePlotIndex = 0;
+    buildCharts();
+    requiredElement<HTMLElement>("#dataset-description").textContent =
+      `${currentFileName} · ${sourceData.portCount} 物理端口 · ${sourceData.referenceResistance} Ω`;
+    requiredElement<HTMLElement>("#point-count").textContent = `${currentPointCount} 频点`;
+    syncChartUi();
+  }
+
+  function setParameterMode(mode: ParameterMode): void {
+    if (mode === "mixed-mode" && !mixedModeData) {
+      try {
+        mixedModeData = transformToMixedMode(sourceData, mixedModeConfig);
+      } catch (error) {
+        parameterModeSelect.value = parameterMode;
+        toast(error instanceof Error ? error.message : "无法生成混合模数据。");
+        return;
+      }
+    }
+    parameterMode = mode;
+    updateParameterDataset();
+    requiredElement<HTMLElement>("#status-message").textContent = mode === "mixed-mode"
+      ? `已切换为混合模视图 · ${mixedModeMapping(mixedModeData as MixedModeData)}`
+      : "已切换为原始单端视图";
+  }
+
+  function renderPairingEditor(): void {
+    pairingRows.innerHTML = pairingRowsMarkup(pairingDraft, sourceData.portCount);
+    pairingError.hidden = true;
+    pairingError.textContent = "";
+    createIcons({ icons, root: pairingDialog, attrs: { "stroke-width": 1.7, "aria-hidden": "true" } });
+  }
+
+  function openPairingDialog(): void {
+    pairingDraft = structuredClone(mixedModeConfig);
+    requiredElement<HTMLElement>("#pairing-description").textContent =
+      `配置 ${sourceData.portCount} 个物理端口。未配对端口可保留为单端；差分对的顺序决定 D1、D2 等逻辑编号。`;
+    renderPairingEditor();
+    pairingDialog.showModal();
+    requestAnimationFrame(() => pairingRows.querySelector<HTMLSelectElement>("select")?.focus());
+  }
+
+  function applyPairingConfig(config: MixedModeConfig): void {
+    const transformed = transformToMixedMode(sourceData, config);
+    mixedModeConfig = structuredClone(config);
+    mixedModeData = transformed;
+    parameterMode = "mixed-mode";
+    updateParameterDataset();
+    requiredElement<HTMLElement>("#status-message").textContent =
+      `已应用端口配对 · ${mixedModeMapping(transformed)}`;
+    toast("混合模曲线已更新，可通过子图“＋”添加共模和模式转换曲线。");
+  }
+
   function buildCharts(): void {
     charts.forEach((chart) => chart.dispose());
     const definition = LAYOUT_DEFINITIONS[currentLayout];
-    const plotTraces = definition.plots.map((ids) => ids.filter((id) => traceMetadata.has(id)));
+    const initialPlots = parameterMode === "mixed-mode" && mixedModeData
+      ? defaultMixedModePlots(mixedModeData, currentLayout)
+      : definition.plots;
+    const plotTraces = initialPlots.map((ids) => ids.filter((id) => traceMetadata.has(id)));
     activePlotIndex = Math.min(activePlotIndex, plotTraces.length - 1);
     chartGrid.dataset.layout = currentLayout;
     chartGrid.innerHTML = plotTraces.map((traceIds, plotIndex) => {
-      return `<section class="subplot${plotIndex === activePlotIndex ? " is-selected" : ""}" data-plot-index="${plotIndex}" data-selected="${plotIndex === activePlotIndex}" aria-label="子图 ${plotIndex + 1}：${traceIds.join("、")}">
+      const labels = traceIds.map(traceLabel);
+      return `<section class="subplot${plotIndex === activePlotIndex ? " is-selected" : ""}" data-plot-index="${plotIndex}" data-selected="${plotIndex === activePlotIndex}" aria-label="子图 ${plotIndex + 1}：${labels.join("、")}">
         <div class="subplot-heading">
           <button type="button" class="subplot-select" data-select-plot="${plotIndex}" aria-pressed="${plotIndex === activePlotIndex}" title="选择子图 ${plotIndex + 1}">
-            <strong data-plot-title="${plotIndex}">${traceIds.join(" · ") || "空子图"}</strong><small data-mode-label="${plotIndex}">${DISPLAY_MODE_LABELS["xy-db"]}</small>
+            <strong data-plot-title="${plotIndex}">${labels.join(" · ") || "空子图"}</strong><small data-mode-label="${plotIndex}">${DISPLAY_MODE_LABELS["xy-db"]}</small>
           </button>
           <div class="legend" aria-label="子图 ${plotIndex + 1} 曲线管理">${legendMarkup(plotIndex, traceIds)}</div>
           <button type="button" class="add-trace" data-add-trace="${plotIndex}" aria-label="向子图 ${plotIndex + 1} 添加曲线" title="添加曲线"><i data-lucide="plus" aria-hidden="true"></i></button>
@@ -586,6 +824,14 @@ export function renderApp(root: HTMLElement): void {
         onEditAxis: (axis, bound) => {
           const chart = charts[plotIndex];
           if (chart) openAxisEditor(chart, axis, bound);
+        },
+        onEditMarker: (id) => {
+          const chart = charts[plotIndex];
+          if (chart) openMarkerEditor(chart, id);
+        },
+        onEditRuler: (id) => {
+          const chart = charts[plotIndex];
+          if (chart) openRulerEditor(chart, id);
         },
       },
     ));
@@ -629,16 +875,22 @@ export function renderApp(root: HTMLElement): void {
         <div><dt>导出当前子图 SVG</dt><dd>Ctrl + S</dd></div>
         <div><dt>单图 / 左右 / 上下 / 四宫格</dt><dd>Ctrl + 1…4</dd></div>
         <div><dt>放大 / 缩小</dt><dd>Ctrl + + / Ctrl + −</dd></div>
-        <div><dt>适应窗口</dt><dd>Ctrl + 0</dd></div>
-        <div><dt>平移</dt><dd>鼠标拖拽</dd></div>
-        <div><dt>框选缩放</dt><dd>鼠标右键拖拽</dd></div>
-        <div><dt>网格 / 游标 / 图例</dt><dd>G / M / L</dd></div>
+        <div><dt>适应窗口 / 撤销</dt><dd>F / U</dd></div>
+        <div><dt>添加一根标尺</dt><dd>V</dd></div>
+        <div><dt>曲线标点 / 链式差值</dt><dd>M / D</dd></div>
+        <div><dt>固定配对起点 / 终点</dt><dd>A / B</dd></div>
+        <div><dt>编辑选中标点或标尺</dt><dd>Q；标点也可右键</dd></div>
+        <div><dt>删除选中标点或标尺</dt><dd>Del；标尺也可右键</dd></div>
+        <div><dt>移动选中的标尺或标点</dt><dd>拖拽 / 滚轮</dd></div>
+        <div><dt>平移</dt><dd>鼠标左键拖拽空白区</dd></div>
+        <div><dt>框选缩放</dt><dd>鼠标右键拖拽空白区</dd></div>
+        <div><dt>网格 / 图例</dt><dd>G / L</dd></div>
         <div><dt>切换主题</dt><dd>T</dd></div>
-      </dl><p class="dialog-note">单击子图或子图标题可选中它；在 XY 曲线区滚动鼠标滚轮可以缩放。</p>`;
+      </dl><p class="dialog-note">先将鼠标靠近 XY 曲线，再按 M、A 或 B；D 沿用上一个标点的曲线。滚轮向上提高频率；未选中测量对象时，滚轮用于缩放。</p>`;
     } else {
       title.textContent = "关于 S 参数阅读器";
-      content.innerHTML = `<div class="about-product"><span class="app-symbol"><i data-lucide="activity" aria-hidden="true"></i></span><strong>S 参数阅读器</strong><span>0.1.0 · 本地解析</span></div>
-        <p>独立、本地的 Touchstone 1.x 文件阅读工具，支持 1–16 端口完整 S 参数矩阵，以及 RI、MA、DB 数据格式。</p>
+      content.innerHTML = `<div class="about-product"><span class="app-symbol"><i data-lucide="activity" aria-hidden="true"></i></span><strong>S 参数阅读器</strong><span>1.0.0 · 本地解析</span></div>
+        <p>独立、本地的 Touchstone 1.x 文件阅读工具，支持 1–16 端口完整 S 参数矩阵、可配置端口配对和混合模变换，以及 RI、MA、DB 数据格式。</p>
         <p class="dialog-note">文件只在当前浏览器中读取，不会上传。暂不支持 Touchstone 2.0、Y／Z／G／H 参数和矩阵省略格式。</p>`;
     }
     createIcons({ icons, root: infoDialog, attrs: { "stroke-width": 1.7, "aria-hidden": "true" } });
@@ -668,6 +920,19 @@ export function renderApp(root: HTMLElement): void {
       case "preferences":
         preferencesDialog.showModal();
         break;
+      case "parameter-single-ended":
+        setParameterMode("single-ended");
+        break;
+      case "parameter-mixed-mode":
+        setParameterMode("mixed-mode");
+        break;
+      case "pair-ports":
+        openPairingDialog();
+        break;
+      case "pairing-default":
+        pairingDraft = defaultMixedModeConfig(sourceData.portCount);
+        renderPairingEditor();
+        break;
       case "zoom-in":
         charts.forEach((item) => item.zoom(0.8));
         break;
@@ -696,12 +961,18 @@ export function renderApp(root: HTMLElement): void {
           syncChartUi();
         }
         break;
+      case "add-ruler":
+        if (chart) toast(chart.addVerticalRuler());
+        break;
       case "toggle-cursor":
         if (chart) {
-          const visible = !chart.state.showCursor;
-          charts.forEach((item) => item.setCursorVisible(visible));
+          if (chart.mode === "smith" || chart.mode === "polar") toast("标尺仅支持 XY 显示形式。");
+          else chart.setRulersVisible(!chart.state.showRulers);
           syncChartUi();
         }
+        break;
+      case "undo":
+        if (chart) toast(chart.undo() ? "已撤销当前子图的上一步操作。" : "当前子图没有可撤销的操作。");
         break;
       case "toggle-legend":
         showLegend = !showLegend;
@@ -731,8 +1002,26 @@ export function renderApp(root: HTMLElement): void {
       case "close-trace-dialog":
         traceDialog.close();
         break;
+      case "close-pairing":
+        pairingDialog.close();
+        break;
       case "close-axis-range":
         axisRangeDialog.close();
+        break;
+      case "close-marker":
+        markerDialog.close();
+        break;
+      case "delete-marker":
+        if (markerEdit) {
+          const kind = markerEdit.kind;
+          const removed = kind === "ruler"
+            ? markerEdit.chart.removeRuler(markerEdit.id)
+            : markerEdit.chart.removeMarker(markerEdit.id);
+          if (removed) {
+            markerDialog.close();
+            toast(`${kind === "ruler" ? "标尺" : "标点"}已删除，可按 U 撤销。`);
+          }
+        }
         break;
     }
   }
@@ -743,6 +1032,34 @@ export function renderApp(root: HTMLElement): void {
     if (menuButton) {
       event.stopPropagation();
       showMenu(menuButton.dataset.menu ?? "");
+      return;
+    }
+    const pairingAdd = target?.closest<HTMLButtonElement>("[data-pairing-add]");
+    if (pairingAdd) {
+      pairingDraft = readPairingConfig(pairingRows);
+      const used = new Set(pairingDraft.ports.flatMap((item) => item.kind === "single"
+        ? [item.port]
+        : [item.positive, item.negative]));
+      const available = Array.from({ length: sourceData.portCount }, (_, index) => index + 1)
+        .filter((port) => !used.has(port));
+      if (pairingAdd.dataset.pairingAdd === "single") {
+        pairingDraft = { ports: [...pairingDraft.ports, { kind: "single", port: available[0] ?? 1 }] };
+      } else {
+        pairingDraft = { ports: [...pairingDraft.ports, {
+          kind: "pair",
+          positive: available[0] ?? 1,
+          negative: available[1] ?? available[0] ?? 1,
+        }] };
+      }
+      renderPairingEditor();
+      return;
+    }
+    const pairingRemove = target?.closest<HTMLButtonElement>("[data-remove-pairing-row]");
+    if (pairingRemove) {
+      pairingDraft = readPairingConfig(pairingRows);
+      const removeIndex = Number(pairingRemove.dataset.removePairingRow);
+      pairingDraft = { ports: pairingDraft.ports.filter((_, index) => index !== removeIndex) };
+      renderPairingEditor();
       return;
     }
     const selectButton = target?.closest<HTMLButtonElement>("[data-select-plot]");
@@ -817,7 +1134,8 @@ export function renderApp(root: HTMLElement): void {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeMenus(true);
     const editing = event.target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName);
-    if (editing || infoDialog.open || preferencesDialog.open || traceDialog.open) return;
+    if (editing || infoDialog.open || preferencesDialog.open || traceDialog.open || pairingDialog.open
+      || axisRangeDialog.open || markerDialog.open) return;
     const key = event.key.toLowerCase();
     if (event.ctrlKey && key === "o") {
       event.preventDefault();
@@ -835,9 +1153,6 @@ export function renderApp(root: HTMLElement): void {
     } else if (event.ctrlKey && key === "r") {
       event.preventDefault();
       void executeAction("fit");
-    } else if (event.ctrlKey && key === "0") {
-      event.preventDefault();
-      void executeAction("fit");
     } else if (event.ctrlKey && ["+", "="].includes(event.key)) {
       event.preventDefault();
       void executeAction("zoom-in");
@@ -851,10 +1166,29 @@ export function renderApp(root: HTMLElement): void {
       event.preventDefault();
       void executeAction("preferences");
     } else if (!event.ctrlKey && !event.metaKey && !event.altKey) {
-      const actions: Record<string, string> = { g: "toggle-grid", m: "toggle-cursor", l: "toggle-legend", t: "theme" };
+      const actions: Record<string, string> = {
+        f: "fit",
+        v: "add-ruler",
+        u: "undo",
+        g: "toggle-grid",
+        l: "toggle-legend",
+        t: "theme",
+      };
       if (actions[key]) {
         event.preventDefault();
         void executeAction(actions[key]);
+      } else if (["m", "d", "a", "b"].includes(key)) {
+        event.preventDefault();
+        const chart = activeChart();
+        if (chart) toast(chart.handleMarkerKey(key.toUpperCase() as MarkerKind));
+      } else if (key === "q") {
+        event.preventDefault();
+        if (!activeChart()?.requestMeasurementEdit()) toast("请先选中一个标尺或标点，再按 Q 编辑。");
+      } else if (key === "delete") {
+        event.preventDefault();
+        const removed = activeChart()?.deleteSelectedMeasurement();
+        if (removed) toast(`${removed === "ruler" ? "标尺" : "标点"}已删除，可按 U 撤销。`);
+        else toast("请先选中要删除的标尺或标点。");
       }
     }
   });
@@ -866,16 +1200,16 @@ export function renderApp(root: HTMLElement): void {
     status.textContent = `正在本地读取 ${file.name}…`;
     try {
       const data = parseTouchstone(file.name, await file.text());
-      traces = data.traces;
-      traceMetadata = new Map(traces.map((trace) => [trace.id, trace]));
-      buildCharts();
+      sourceData = data;
+      mixedModeConfig = defaultMixedModeConfig(data.portCount);
+      mixedModeData = null;
+      parameterMode = "single-ended";
+      currentFileName = file.name;
+      currentPointCount = data.pointCount;
+      updateParameterDataset();
       requiredElement<HTMLElement>("#data-mode").textContent = `${file.name} · 本地文件`;
-      requiredElement<HTMLElement>("#dataset-description").textContent =
-        `${file.name} · ${data.portCount} 端口 · ${data.referenceResistance} Ω`;
-      requiredElement<HTMLElement>("#point-count").textContent = `${data.pointCount} 频点`;
       status.textContent = `已加载 ${file.name} · ${data.portCount} 端口 · ${data.pointCount} 频点`;
-      toast(`已在本地打开 ${file.name}，可添加或删除任意 S 参数曲线。`);
-      syncChartUi();
+      toast(`已在本地打开 ${file.name}，可配置端口配对并切换混合模视图。`);
     } catch (error) {
       const message = error instanceof Error ? error.message : "无法读取文件。";
       status.textContent = `打开 ${file.name} 失败`;
@@ -886,6 +1220,44 @@ export function renderApp(root: HTMLElement): void {
   });
 
   traceSearchInput.addEventListener("input", renderTraceOptions);
+
+  pairingRows.addEventListener("change", (event) => {
+    pairingError.hidden = true;
+    if (event.target instanceof HTMLSelectElement && event.target.matches("[data-pairing-kind]")) {
+      pairingDraft = readPairingConfig(pairingRows);
+      const index = Number(event.target.closest<HTMLElement>("[data-pairing-row]")?.dataset.pairingRow);
+      const current = pairingDraft.ports[index];
+      if (event.target.value === "single") {
+        const port = current.kind === "single" ? current.port : current.positive;
+        pairingDraft = { ports: pairingDraft.ports.map((item, itemIndex) => itemIndex === index
+          ? { kind: "single", port }
+          : item) };
+      } else if (event.target.value === "pair") {
+        const positive = current.kind === "pair" ? current.positive : current.port;
+        const negative = current.kind === "pair" ? current.negative : current.port === 1 ? 2 : 1;
+        pairingDraft = { ports: pairingDraft.ports.map((item, itemIndex) => itemIndex === index
+          ? { kind: "pair", positive, negative }
+          : item) };
+      }
+      renderPairingEditor();
+    }
+  });
+
+  pairingForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    try {
+      applyPairingConfig(readPairingConfig(pairingRows));
+      pairingDialog.close();
+    } catch (error) {
+      pairingError.textContent = error instanceof Error ? error.message : "无法应用端口配对。";
+      pairingError.hidden = false;
+    }
+  });
+
+  parameterModeSelect.addEventListener("change", () => {
+    const mode = parameterModeSelect.value as ParameterMode;
+    if (mode === "single-ended" || mode === "mixed-mode") setParameterMode(mode);
+  });
 
   axisRangeForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -921,6 +1293,54 @@ export function renderApp(root: HTMLElement): void {
   axisRangeDialog.addEventListener("close", () => {
     // 旧对话框的 close 事件可能在新一轮编辑打开后才送达。
     if (!axisRangeDialog.open) axisEdit = null;
+  });
+
+  markerForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const edit = markerEdit;
+    if (!edit) return;
+    let invalidInput = markerFrequencyInput;
+    try {
+      const frequency = parseEngineeringValue(markerFrequencyInput.value);
+      let message = "标尺频率已更新，可按 U 撤销。";
+      if (edit.kind === "ruler") {
+        edit.chart.setRulerFrequency(edit.id, frequency);
+      } else {
+        const details = edit.chart.markerDetails(edit.id);
+        if (!details) throw new Error("找不到要编辑的标点。");
+        invalidInput = markerValueInput;
+        const targetValue = parseEngineeringValue(markerValueInput.value);
+        if (markerValueInput.dataset.dirty === "true") {
+          const result = edit.chart.setMarkerValue(edit.id, targetValue);
+          const actualValue = edit.chart.markerDetails(edit.id)?.valueLabel ?? String(result.value);
+          message = result.matched
+            ? `已定位到最近的等值点，实际值 ${actualValue}。`
+            : `当前范围内没有该值，已移动到左端，实际值 ${actualValue}。`;
+        } else {
+          invalidInput = markerFrequencyInput;
+          edit.chart.setMarkerFrequency(edit.id, frequency);
+          message = "标点频率已更新，可按 U 撤销。";
+        }
+      }
+      markerDialog.close();
+      toast(message);
+    } catch (error) {
+      markerError.textContent = error instanceof Error ? error.message : "无法更新标点或标尺。";
+      markerError.hidden = false;
+      invalidInput.setAttribute("aria-invalid", "true");
+      invalidInput.focus();
+    }
+  });
+  for (const input of [markerFrequencyInput, markerValueInput]) {
+    input.addEventListener("input", () => {
+      if (input === markerValueInput) markerValueInput.dataset.dirty = "true";
+      markerError.hidden = true;
+      markerFrequencyInput.removeAttribute("aria-invalid");
+      markerValueInput.removeAttribute("aria-invalid");
+    });
+  }
+  markerDialog.addEventListener("close", () => {
+    if (!markerDialog.open) markerEdit = null;
   });
 
   displaySelect.addEventListener("change", () => {

@@ -121,8 +121,10 @@ export function zoomViewport(
   viewport: ChartViewport,
   factor: number,
   bounds: Readonly<ChartViewport> = DEFAULT_VIEWPORT,
+  logFrequency = true,
 ): ChartViewport {
-  const [minFrequency, maxFrequency] = zoomLogRange(
+  const zoomFrequency = logFrequency ? zoomLogRange : zoomLinearRange;
+  const [minFrequency, maxFrequency] = zoomFrequency(
     viewport.minFrequency,
     viewport.maxFrequency,
     factor,
@@ -147,6 +149,15 @@ export function formatFrequency(frequency: number): string {
   if (frequency >= 1e6) return `${format(frequency / 1e6)} MHz`;
   if (frequency >= 1e3) return `${format(frequency / 1e3)} kHz`;
   return `${format(frequency)} Hz`;
+}
+
+/** LogdB 横轴使用不带 Hz 的工程标号，例如 10、100、1k、10M、1G、1T。 */
+export function formatLogFrequency(frequency: number): string {
+  const prefixes = ["p", "n", "u", "m", "", "k", "M", "G", "T"];
+  const group = Math.floor(Math.log10(frequency) / 3);
+  if (group < -4 || group > 4) return Number(frequency.toExponential(6)).toExponential();
+  const scaled = frequency / 10 ** (group * 3);
+  return `${Number(scaled.toPrecision(12))}${prefixes[group + 4]}`;
 }
 
 export function quantityValue(point: ComplexValue, quantity: TraceQuantity): number {
@@ -197,4 +208,76 @@ export function valueAtFrequency(
   quantity: TraceQuantity = "db",
 ): number {
   return quantityValue(complexAtFrequency(trace, frequency), quantity);
+}
+
+export interface ValueSearchResult {
+  frequency: number;
+  matched: boolean;
+}
+
+/** 在当前频率范围内寻找距参考频率最近的等值点；没有交点时返回左端点。 */
+export function nearestFrequencyForValue(
+  trace: Trace,
+  quantity: TraceQuantity,
+  target: number,
+  referenceFrequency: number,
+  minimumFrequency = trace.points[0]?.frequency ?? 0,
+  maximumFrequency = trace.points.at(-1)?.frequency ?? 0,
+): ValueSearchResult {
+  if (trace.points.length === 0 || !Number.isFinite(target)) {
+    return { frequency: minimumFrequency, matched: false };
+  }
+  const minimum = Math.max(minimumFrequency, trace.points[0].frequency);
+  const maximum = Math.min(maximumFrequency, trace.points[trace.points.length - 1].frequency);
+  if (minimum > maximum) return { frequency: minimumFrequency, matched: false };
+
+  const frequencies = new Set<number>([minimum, maximum]);
+  for (const point of trace.points) {
+    if (point.frequency >= minimum && point.frequency <= maximum) frequencies.add(point.frequency);
+  }
+  const samples = [...frequencies].sort((a, b) => a - b);
+  const candidates: number[] = [];
+  const tolerance = Math.max(1, Math.abs(target)) * 1e-7;
+  const addCandidate = (frequency: number): void => {
+    if (Math.abs(valueAtFrequency(trace, frequency, quantity) - target) <= tolerance) {
+      candidates.push(frequency);
+    }
+  };
+
+  for (let index = 0; index < samples.length - 1; index += 1) {
+    const left = samples[index];
+    const right = samples[index + 1];
+    // 细分可发现两个原始采样点之间先升后降等产生的额外交点。
+    for (let subdivision = 0; subdivision < 8; subdivision += 1) {
+      const a = subdivision === 0
+        ? left
+        : 10 ** (Math.log10(left) + (Math.log10(right / left) * subdivision) / 8);
+      const b = subdivision === 7
+        ? right
+        : 10 ** (Math.log10(left) + (Math.log10(right / left) * (subdivision + 1)) / 8);
+      const fa = valueAtFrequency(trace, a, quantity) - target;
+      const fb = valueAtFrequency(trace, b, quantity) - target;
+      if (Math.abs(fa) <= tolerance) addCandidate(a);
+      if (fa * fb >= 0) continue;
+      let low = a;
+      let high = b;
+      let lowValue = fa;
+      for (let iteration = 0; iteration < 48; iteration += 1) {
+        const middle = Math.sqrt(low * high);
+        const middleValue = valueAtFrequency(trace, middle, quantity) - target;
+        if (Math.sign(middleValue) === Math.sign(lowValue)) {
+          low = middle;
+          lowValue = middleValue;
+        } else {
+          high = middle;
+        }
+      }
+      addCandidate(Math.sqrt(low * high));
+    }
+  }
+  addCandidate(minimum);
+  addCandidate(maximum);
+  if (candidates.length === 0) return { frequency: minimum, matched: false };
+  candidates.sort((a, b) => Math.abs(a - referenceFrequency) - Math.abs(b - referenceFrequency));
+  return { frequency: candidates[0], matched: true };
 }

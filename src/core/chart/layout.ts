@@ -1,7 +1,7 @@
 import type { TraceId } from "./model";
 
 export type PlotLayout = "1" | "1x2" | "2x1" | "2x2";
-export type DisplayMode = "xy-db" | "xy-complex" | "xy-magnitude-phase" | "smith" | "polar";
+export type DisplayMode = "xy-db" | "xy-logdb" | "xy-complex" | "xy-magnitude-phase" | "smith" | "polar";
 
 export interface LayoutDefinition {
   label: string;
@@ -29,6 +29,7 @@ export const LAYOUT_DEFINITIONS: Record<PlotLayout, LayoutDefinition> = {
 
 export const DISPLAY_MODE_LABELS: Record<DisplayMode, string> = {
   "xy-db": "XY · dB",
+  "xy-logdb": "XY · LogdB",
   "xy-complex": "XY · 实部 / 虚部",
   "xy-magnitude-phase": "XY · 幅值 / 相位",
   smith: "史密斯圆",
@@ -37,6 +38,7 @@ export const DISPLAY_MODE_LABELS: Record<DisplayMode, string> = {
 
 export const DISPLAY_MODE_ORDER: DisplayMode[] = [
   "xy-db",
+  "xy-logdb",
   "xy-complex",
   "xy-magnitude-phase",
   "smith",

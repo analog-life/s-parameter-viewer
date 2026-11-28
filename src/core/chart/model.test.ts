@@ -4,6 +4,8 @@ import {
   DEFAULT_VIEWPORT,
   createViewport,
   formatFrequency,
+  formatLogFrequency,
+  nearestFrequencyForValue,
   valueAtFrequency,
   zoomViewport,
   type Trace,
@@ -29,6 +31,22 @@ describe("chart model", () => {
     expect(formatFrequency(1e6)).toBe("1.00 MHz");
     expect(formatFrequency(120e6)).toBe("120 MHz");
     expect(formatFrequency(2e9)).toBe("2.00 GHz");
+  });
+
+  it("普通 XY 模式按线性频率缩放", () => {
+    const zoomed = zoomViewport({ ...DEFAULT_VIEWPORT }, 0.5, DEFAULT_VIEWPORT, false);
+    const originalCenter = (DEFAULT_VIEWPORT.minFrequency + DEFAULT_VIEWPORT.maxFrequency) / 2;
+    expect(zoomed.maxFrequency - zoomed.minFrequency).toBeCloseTo(
+      (DEFAULT_VIEWPORT.maxFrequency - DEFAULT_VIEWPORT.minFrequency) / 2,
+    );
+    expect((zoomed.minFrequency + zoomed.maxFrequency) / 2).toBeCloseTo(originalCenter);
+  });
+
+  it("使用十进位工程标号格式化 LogdB 横轴", () => {
+    const frequencies = [1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12];
+    expect(frequencies.map(formatLogFrequency)).toEqual([
+      "1", "10", "100", "1k", "10k", "100k", "1M", "10M", "100M", "1G", "10G", "100G", "1T",
+    ]);
   });
 
   it("生成四参数的 241 个复数示例点，并在截止频率附近相交于 -3 dB", () => {
@@ -85,5 +103,25 @@ describe("chart model", () => {
     expect(viewport.maxFrequency).toBeCloseTo(1e6 * Math.sqrt(10));
     expect(viewport.minDb).toBeCloseTo(0.18);
     expect(viewport.maxDb).toBeCloseTo(0.22);
+  });
+
+  it("按值寻找插值交点，没有交点时返回左端点", () => {
+    const trace: Trace = {
+      id: "S21",
+      label: "S21",
+      description: "测试",
+      points: [
+        { frequency: 1e6, real: 0, imag: 0 },
+        { frequency: 2e6, real: 1, imag: 0 },
+        { frequency: 3e6, real: 0, imag: 0 },
+      ],
+    };
+    const rising = nearestFrequencyForValue(trace, "real", 0.5, 1.2e6);
+    expect(rising.matched).toBe(true);
+    expect(rising.frequency).toBeCloseTo(Math.sqrt(2) * 1e6, 3);
+    const nearest = nearestFrequencyForValue(trace, "real", 0.5, 2.8e6);
+    expect(nearest.frequency).toBeCloseTo(Math.sqrt(6) * 1e6, 3);
+    expect(nearestFrequencyForValue(trace, "real", 2, 2e6)).toEqual({ frequency: 1e6, matched: false });
+    expect(nearestFrequencyForValue(trace, "real", 0, 3e6)).toEqual({ frequency: 3e6, matched: true });
   });
 });
