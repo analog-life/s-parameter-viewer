@@ -1,3 +1,4 @@
+import { traceId, traceLabel } from "../chart/identity";
 import type { Trace, TracePoint } from "../chart/model";
 import { portCountFromFileName } from "./fileName";
 
@@ -77,6 +78,7 @@ export function parseTouchstone(fileName: string, source: string): TouchstoneDat
     if (!content) continue;
 
     if (content.startsWith("#")) {
+      if (numbers.length > 0) throw new Error(`第 ${lineNumber} 行：选项行必须位于数据之前。`);
       if (optionSeen) throw new Error(`第 ${lineNumber} 行：选项行只能出现一次。`);
       optionSeen = true;
       const tokens = content.slice(1).trim().split(/\s+/).filter(Boolean).map((token) => token.toUpperCase());
@@ -125,8 +127,8 @@ export function parseTouchstone(fileName: string, source: string): TouchstoneDat
   const pointLists: TracePoint[][] = [];
   for (let row = 1; row <= portCount; row++) {
     for (let column = 1; column <= portCount; column++) {
-      const id = `S${row}${column}`;
-      traces.push({ id, label: id, description: parameterDescription(row, column), points: [] });
+      const id = traceId(row, column);
+      traces.push({ id, label: traceLabel(row, column), description: parameterDescription(row, column), points: [] });
       pointLists.push(traces.at(-1)?.points ?? []);
     }
   }

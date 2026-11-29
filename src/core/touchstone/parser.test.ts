@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import twoPort from "../../../tests/fixtures/two-port.s2p?raw";
 import threePort from "../../../tests/fixtures/three-port.s3p?raw";
 import fourPort from "../../../tests/fixtures/four-port.s4p?raw";
+import elevenPort from "../../../tests/fixtures/eleven-port.s11p?raw";
+import sixteenPort from "../../../tests/fixtures/sixteen-port.s16p?raw";
+import nonreciprocal from "../../../tests/fixtures/nonreciprocal.s2p?raw";
 import tooMany from "../../../tests/fixtures/too-many.s17p?raw";
 import { parseTouchstone } from "./parser";
 
@@ -9,6 +12,9 @@ const fixtures: Record<string, string> = {
   "two-port.s2p": twoPort,
   "three-port.s3p": threePort,
   "four-port.s4p": fourPort,
+  "eleven-port.s11p": elevenPort,
+  "sixteen-port.s16p": sixteenPort,
+  "nonreciprocal.s2p": nonreciprocal,
   "too-many.s17p": tooMany,
 };
 
@@ -77,5 +83,31 @@ describe("parseTouchstone", () => {
     expect(() => parseTouchstone("bad.s2p", "1 1 0 1 0\n")).toThrow(/数据不完整/);
     expect(() => parseTouchstone("bad.s1p", "1 1 0\n1 1 0\n")).toThrow(/不能重复/);
     expect(() => parseTouchstone("bad.s1p", "# GHz Y MA R 50\n1 1 0\n")).toThrow(/仅支持 S 参数/);
+  });
+
+  it("保持非互易两端口 S12 与 S21 的文件顺序映射", () => {
+    const data = parseTouchstone("nonreciprocal.s2p", fixture("nonreciprocal.s2p"));
+    expect(data.traces.map((trace) => [trace.id, trace.points[0].real])).toEqual([
+      ["S11", 1], ["S12", 3], ["S21", 2], ["S22", 4],
+    ]);
+  });
+
+  it.each([
+    { portCount: 11, name: "eleven-port.s11p" },
+    { portCount: 16, name: "sixteen-port.s16p" },
+  ])("为 $portCount 端口生成唯一且无歧义的曲线 ID", ({ portCount, name }) => {
+    const data = parseTouchstone(name, fixture(name));
+    expect(data.traces).toHaveLength(portCount ** 2);
+    expect(new Set(data.traces.map((trace) => trace.id)).size).toBe(portCount ** 2);
+    const forward = data.traces.find((trace) => trace.id === "S1_11");
+    const reverse = data.traces.find((trace) => trace.id === "S11_1");
+    expect(forward?.label).toBe("S(1,11)");
+    expect(reverse?.label).toBe("S(11,1)");
+    expect(forward?.points[0].real).toBe(111);
+    expect(reverse?.points[0].real).toBe(1101);
+  });
+
+  it("拒绝出现在数据之后的选项行", () => {
+    expect(() => parseTouchstone("late-option.s1p", "1 1 0\n# MHz S RI R 50\n")).toThrow(/选项行必须位于数据之前/);
   });
 });

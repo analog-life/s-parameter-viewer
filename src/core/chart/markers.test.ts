@@ -44,6 +44,30 @@ describe("标点状态", () => {
     expect(markerById(state, b)?.pairId).toBe(a);
   });
 
+  it("删除并重建 A 后仍保持 B − A 的差值方向", () => {
+    let state = applyMarkerKey(createMarkerCollection(), "A", location);
+    const firstA = state.selectedMarkerId!;
+    state = applyMarkerKey(state, "B", { ...location, frequency: 200 });
+    const b = state.selectedMarkerId!;
+    state = removeMarker(state, firstA);
+    expect(markerById(state, b)?.pairId).toBeNull();
+    state = applyMarkerKey(state, "A", { ...location, frequency: 120 });
+    const newA = state.selectedMarkerId!;
+    expect(markerById(state, newA)?.pairId).toBeNull();
+    expect(markerById(state, b)?.pairId).toBe(newA);
+  });
+
+  it("删除并重建 B 后仍由 B 指向 A", () => {
+    let state = applyMarkerKey(createMarkerCollection(), "A", location);
+    const a = state.selectedMarkerId!;
+    state = applyMarkerKey(state, "B", { ...location, frequency: 200 });
+    const firstB = state.selectedMarkerId!;
+    state = removeMarker(state, firstB);
+    state = applyMarkerKey(state, "B", { ...location, frequency: 220 });
+    expect(markerById(state, state.selectedMarkerId)?.pairId).toBe(a);
+    expect(markerById(state, a)?.pairId).toBeNull();
+  });
+
   it("B 不能脱离 A 单独创建", () => {
     expect(() => applyMarkerKey(createMarkerCollection(), "B", location)).toThrow(/请先按 A/);
   });

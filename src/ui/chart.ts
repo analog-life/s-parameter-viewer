@@ -49,6 +49,7 @@ interface XYSeries {
 interface ChartSnapshot {
   state: ChartState;
   mode: DisplayMode;
+  lastXyQuantity: "db" | "complex" | "magnitude";
   assignedTraces: TraceId[];
   fitViewport: ChartViewport;
 }
@@ -126,6 +127,22 @@ function pathFromPoints(points: Array<{ x: number; y: number }>): string {
     .join(" ");
 }
 
+function clampLinearRangeToFit(min: number, max: number, fitMin: number, fitMax: number): [number, number] {
+  const span = max - min;
+  const fitSpan = fitMax - fitMin;
+  if (span >= fitSpan) return [fitMin, fitMax];
+  const nextMin = Math.min(fitMax - span, Math.max(fitMin, min));
+  return [nextMin, nextMin + span];
+}
+
+function clampLogRangeToFit(min: number, max: number, fitMin: number, fitMax: number): [number, number] {
+  const span = Math.log10(max / min);
+  const fitSpan = Math.log10(fitMax / fitMin);
+  if (span >= fitSpan) return [fitMin, fitMax];
+  const logMin = Math.min(Math.log10(fitMax) - span, Math.max(Math.log10(fitMin), Math.log10(min)));
+  return [10 ** logMin, 10 ** (logMin + span)];
+}
+
 function axisEndpoint(
   axis: AxisKind,
   bound: AxisBound,
@@ -161,12 +178,14 @@ export class ChartView {
   private frame = 0;
   private resizeFrame = 0;
   private readonly history: ChartSnapshot[] = [];
+  private lastXyQuantity: "db" | "complex" | "magnitude";
   private pointer = { x: 0, y: 0, inside: false };
   private measurementDrag: {
     pointerId: number;
     kind: "ruler" | "marker";
     rulerId?: number;
     markerId?: number;
+    startX: number;
     moved: boolean;
   } | null = null;
   private pan: {
@@ -199,8 +218,9 @@ export class ChartView {
   ) {
     this.assignedTraces = [...callbacks.traceIds];
     this.mode = callbacks.mode ?? "xy-db";
+    this.lastXyQuantity = this.xyQuantity();
     const initialTraces = traces.filter((trace) => this.assignedTraces.includes(trace.id));
-    this.fitViewport = createViewport(initialTraces, this.xyQuantity());
+    this.fitViewport = createViewport(initialTraces.length > 0 ? initialTraces : traces, this.lastXyQuantity);
     this.state = {
       viewport: { ...this.fitViewport },
       visibleTraces: new Set<TraceId>(callbacks.traceIds),
@@ -241,6 +261,7 @@ export class ChartView {
     this.history.push({
       state: structuredClone(this.state),
       mode: this.mode,
+      lastXyQuantity: this.lastXyQuantity,
       assignedTraces: [...this.assignedTraces],
       fitViewport: { ...this.fitViewport },
     });
@@ -252,6 +273,7 @@ export class ChartView {
     if (!snapshot) return false;
     this.state = structuredClone(snapshot.state);
     this.mode = snapshot.mode;
+    this.lastXyQuantity = snapshot.lastXyQuantity;
     this.assignedTraces.splice(0, this.assignedTraces.length, ...snapshot.assignedTraces);
     Object.assign(this.fitViewport, snapshot.fitViewport);
     this.measurementDrag = null;
@@ -297,7 +319,9 @@ export class ChartView {
 
   setMarkerFrequency(id: number, frequency: number): void {
     this.validateFrequency(frequency, "标点");
-    if (!markerById(this.state.markers, id)) throw new Error("找不到要编辑的标点。");
+    const marker = markerById(this.state.markers, id);
+    if (!marker) throw new Error("找不到要编辑的标点。");
+    if (marker.frequency === frequency) return;
     this.remember();
     this.state.markers = moveMarker(this.state.markers, id, frequency);
     this.render();
@@ -318,10 +342,12 @@ export class ChartView {
       minFrequency,
       maxFrequency,
     );
-    this.remember();
-    this.state.markers = moveMarker(this.state.markers, id, result.frequency);
-    this.render();
-    this.callbacks.onChange();
+    if (result.frequency !== marker.frequency) {
+      this.remember();
+      this.state.markers = moveMarker(this.state.markers, id, result.frequency);
+      this.render();
+      this.callbacks.onChange();
+    }
     return { ...result, value: valueAtFrequency(trace, result.frequency, marker.quantity) };
   }
 
@@ -331,7 +357,9 @@ export class ChartView {
 
   setRulerFrequency(id: number, frequency: number): void {
     this.validateFrequency(frequency, "标尺");
-    if (!rulerById(this.state.rulers, id)) throw new Error("找不到要编辑的标尺。");
+    const ruler = rulerById(this.state.rulers, id);
+    if (!ruler) throw new Error("找不到要编辑的标尺。");
+    if (ruler.frequency === frequency) return;
     this.remember();
     this.state.rulers = moveRuler(this.state.rulers, id, frequency);
     this.render();
@@ -487,36 +515,49 @@ export class ChartView {
   }
 
   zoom(factor: number): void {
+    if (this.mode === "smith" || this.mode === "polar") return;
     if (this.state.frequencyLocked && this.state.valueLocked) return;
-    this.remember();
     const current = this.state.viewport;
     const zoomed = zoomViewport(current, factor, this.fitViewport, this.mode === "xy-logdb");
-    this.state.viewport = {
+    const next = {
       minFrequency: this.state.frequencyLocked ? current.minFrequency : zoomed.minFrequency,
       maxFrequency: this.state.frequencyLocked ? current.maxFrequency : zoomed.maxFrequency,
       minDb: this.state.valueLocked ? current.minDb : zoomed.minDb,
       maxDb: this.state.valueLocked ? current.maxDb : zoomed.maxDb,
     };
+    if (Object.keys(next).every((key) => next[key as keyof ChartViewport] === current[key as keyof ChartViewport])) return;
+    this.remember();
+    this.state.viewport = next;
     this.render();
     this.callbacks.onChange();
   }
 
   fit(): void {
-    this.remember();
-    this.resetVerticalRange();
+    if (this.mode === "smith" || this.mode === "polar") return;
     const current = this.state.viewport;
-    this.state.viewport = {
+    let minDb = this.fitViewport.minDb;
+    let maxDb = this.fitViewport.maxDb;
+    if (!this.state.valueLocked) {
+      const visible = this.visibleTraces();
+      if (visible.length > 0) {
+        const fitted = createViewport(visible, this.xyQuantity());
+        minDb = fitted.minDb;
+        maxDb = fitted.maxDb;
+      }
+    }
+    const next = {
       minFrequency: this.state.frequencyLocked ? current.minFrequency : this.fitViewport.minFrequency,
       maxFrequency: this.state.frequencyLocked ? current.maxFrequency : this.fitViewport.maxFrequency,
-      minDb: this.state.valueLocked ? current.minDb : this.fitViewport.minDb,
-      maxDb: this.state.valueLocked ? current.maxDb : this.fitViewport.maxDb,
+      minDb: this.state.valueLocked ? current.minDb : minDb,
+      maxDb: this.state.valueLocked ? current.maxDb : maxDb,
     };
-    for (const ruler of this.state.rulers.rulers) {
-      ruler.frequency = Math.min(
-        this.state.viewport.maxFrequency,
-        Math.max(this.state.viewport.minFrequency, ruler.frequency),
-      );
-    }
+    const unchanged = Object.keys(next).every((key) => next[key as keyof ChartViewport] === current[key as keyof ChartViewport])
+      && minDb === this.fitViewport.minDb && maxDb === this.fitViewport.maxDb;
+    if (unchanged) return;
+    this.remember();
+    this.fitViewport.minDb = minDb;
+    this.fitViewport.maxDb = maxDb;
+    this.state.viewport = next;
     this.render();
     this.callbacks.onChange();
   }
@@ -524,12 +565,19 @@ export class ChartView {
   setMode(mode: DisplayMode): void {
     if (mode === this.mode) return;
     this.remember();
-    const previousQuantity = this.xyQuantity();
     this.mode = mode;
     if (mode === "smith" || mode === "polar") {
       this.state.rulers = selectRuler(this.state.rulers, null);
+      this.render();
+      this.callbacks.onChange();
+      return;
     }
-    this.resetVerticalRange(previousQuantity !== this.xyQuantity());
+    const quantity = this.xyQuantity();
+    if (quantity !== this.lastXyQuantity) {
+      this.state.valueLocked = false;
+      this.resetVerticalRange(true);
+    }
+    this.lastXyQuantity = quantity;
     this.render();
     this.callbacks.onChange();
   }
@@ -554,21 +602,15 @@ export class ChartView {
     }
     if (axis === "frequency" && (minimum <= 0 || maximum <= 0)) throw new Error("频率必须大于 0。");
     if (minimum >= maximum) throw new Error("坐标最小值必须小于最大值。");
-    this.remember();
     const minKey = axis === "frequency" ? "minFrequency" : "minDb";
     const maxKey = axis === "frequency" ? "maxFrequency" : "maxDb";
+    const locked = axis === "frequency" ? this.state.frequencyLocked : this.state.valueLocked;
+    if (this.state.viewport[minKey] === minimum && this.state.viewport[maxKey] === maximum && locked) return;
+    this.remember();
     this.state.viewport[minKey] = minimum;
     this.state.viewport[maxKey] = maximum;
     if (axis === "frequency") this.state.frequencyLocked = true;
     else this.state.valueLocked = true;
-    if (axis === "frequency") {
-      for (const ruler of this.state.rulers.rulers) {
-        ruler.frequency = Math.min(maximum, Math.max(minimum, ruler.frequency));
-      }
-      for (const marker of this.state.markers.markers) {
-        marker.frequency = Math.min(maximum, Math.max(minimum, marker.frequency));
-      }
-    }
     this.render();
     this.callbacks.onChange();
   }
@@ -595,9 +637,19 @@ export class ChartView {
 
   addTrace(id: TraceId): boolean {
     if (this.assignedTraces.includes(id) || !this.traces.some((trace) => trace.id === id)) return false;
+    const wasEmpty = this.assignedTraces.length === 0;
     this.remember();
     this.assignedTraces.push(id);
     this.state.visibleTraces.add(id);
+    if (wasEmpty) {
+      const fitted = createViewport(this.traces, this.xyQuantity());
+      this.fitViewport.minFrequency = fitted.minFrequency;
+      this.fitViewport.maxFrequency = fitted.maxFrequency;
+      if (!this.state.frequencyLocked) {
+        this.state.viewport.minFrequency = fitted.minFrequency;
+        this.state.viewport.maxFrequency = fitted.maxFrequency;
+      }
+    }
     this.resetVerticalRange();
     this.render();
     this.callbacks.onChange();
@@ -696,11 +748,33 @@ export class ChartView {
     const selected = rulerById(this.state.rulers, this.state.rulers.selectedRulerId);
     const ruler = selected ?? this.state.rulers.rulers[0];
     if (!ruler) return "当前子图没有标尺";
-    const frequency = Math.min(maxFrequency, Math.max(minFrequency, ruler.frequency));
+    const frequency = ruler.frequency;
+    const outside = frequency < minFrequency || frequency > maxFrequency ? " · 当前视图外" : "";
     const visible = this.visibleTraces();
     if (visible.length === 0) return this.assignedTraces.length === 0 ? "当前子图未添加曲线" : "当前子图没有可见曲线";
     const readings = visible.map((trace) => `${trace.label} ${this.reading(trace, frequency)}`);
-    return `标尺 ${ruler.id}  ${formatFrequency(frequency)}  ${readings.join("  ")}`;
+    return `标尺 ${ruler.id}  ${formatFrequency(frequency)}${outside}  ${readings.join("  ")}`;
+  }
+
+  /** 越界对象保留原始频率但不绘制；状态栏据此提示数量。 */
+  get outOfRangeMeasurementCount(): number {
+    if (this.mode === "smith" || this.mode === "polar") return 0;
+    const { minFrequency, maxFrequency } = this.state.viewport;
+    const outsideFrequency = (frequency: number): boolean => frequency < minFrequency || frequency > maxFrequency;
+    let count = this.state.showRulers
+      ? this.state.rulers.rulers.filter((ruler) => outsideFrequency(ruler.frequency)).length
+      : 0;
+    for (const marker of this.state.markers.markers) {
+      const trace = this.visibleMarkerTrace(marker);
+      if (!trace) continue;
+      if (outsideFrequency(marker.frequency)) {
+        count += 1;
+        continue;
+      }
+      const point = this.pointFor(trace, marker.frequency, marker.quantity);
+      if (!Number.isFinite(point.y) || point.y < this.geometry.top || point.y > this.geometry.bottom) count += 1;
+    }
+    return count;
   }
 
   private visibleTraces(): Trace[] {
@@ -715,7 +789,7 @@ export class ChartView {
     const margin = {
       top: 18,
       right: dualAxis ? 58 : compact ? 16 : 26,
-      bottom: 46,
+      bottom: 64,
       left: compact ? 50 : 58,
     };
     const plotWidth = Math.max(1, this.width - margin.left - margin.right);
@@ -787,7 +861,7 @@ export class ChartView {
     }
 
     parts.push(`<rect x="${margin.left}" y="${margin.top}" width="${plotWidth}" height="${plotHeight}" fill="none" stroke="${colors.axis}" stroke-width="1"/>`);
-    parts.push(`<text x="${margin.left + plotWidth / 2}" y="${this.height - 7}" text-anchor="middle" fill="${colors.muted}" font-size="11">频率</text>`);
+    parts.push(`<text data-axis-title="frequency" x="${margin.left + plotWidth / 2}" y="${this.height - 7}" text-anchor="middle" fill="${colors.muted}" font-size="11">频率</text>`);
     const yLabel = (this.mode === "xy-db" || this.mode === "xy-logdb") ? "幅度（dB）" : this.mode === "xy-complex" ? "实部 / 虚部" : "幅值";
     parts.push(`<text transform="translate(14 ${margin.top + plotHeight / 2}) rotate(-90)" text-anchor="middle" fill="${colors.muted}" font-size="11">${yLabel}</text>`);
     if (this.mode !== "xy-db" && !logLog) {
@@ -947,12 +1021,16 @@ export class ChartView {
   private renderMeasurements(colors: ChartColors): string {
     const parts: string[] = [];
     const halo = `class="measurement-text" paint-order="stroke" stroke="${colors.background}" stroke-width="4" stroke-linejoin="round"`;
+    const { minFrequency, maxFrequency } = this.state.viewport;
+    const frequencyVisible = (frequency: number): boolean => frequency >= minFrequency && frequency <= maxFrequency;
+    const pointVisible = (point: { x: number; y: number }): boolean =>
+      point.x >= this.geometry.left && point.x <= this.geometry.right
+      && point.y >= this.geometry.top && point.y <= this.geometry.bottom;
     if (this.state.showRulers) {
       for (const ruler of this.state.rulers.rulers) {
-        const frequency = Math.min(
-          this.state.viewport.maxFrequency,
-          Math.max(this.state.viewport.minFrequency, ruler.frequency),
-        );
+        // 视口变化不改写测量频率；越界标尺暂时隐藏，恢复范围后重新出现。
+        if (!frequencyVisible(ruler.frequency)) continue;
+        const frequency = ruler.frequency;
         const rulerX = this.xForFrequency(frequency);
         const selected = this.state.rulers.selectedRulerId === ruler.id;
         parts.push(`<g data-vertical-line data-ruler-id="${ruler.id}" data-frequency="${frequency}" data-selected="${selected}" tabindex="0" role="button" aria-label="标尺 ${ruler.id} ${formatFrequency(frequency)}">
@@ -965,7 +1043,7 @@ export class ChartView {
           series,
           point: this.pointFor(trace, frequency, series.quantity),
           labelY: 0,
-        }))).sort((a, b) => a.point.y - b.point.y);
+        }))).filter((reading) => pointVisible(reading.point)).sort((a, b) => a.point.y - b.point.y);
         const spacing = 15;
         const minimumY = this.geometry.top + 12;
         const maximumY = this.geometry.bottom - 5;
@@ -994,18 +1072,23 @@ export class ChartView {
 
     for (const marker of this.state.markers.markers) {
       const trace = this.visibleMarkerTrace(marker);
-      if (!trace) continue;
+      if (!trace || !frequencyVisible(marker.frequency)) continue;
       const point = this.pointFor(trace, marker.frequency, marker.quantity);
+      if (!pointVisible(point)) continue;
       const reference = markerById(this.state.markers, marker.pairId);
-      const referenceTrace = reference ? this.visibleMarkerTrace(reference) : undefined;
+      const referenceTrace = reference && frequencyVisible(reference.frequency)
+        ? this.visibleMarkerTrace(reference)
+        : undefined;
       if (reference && referenceTrace && reference.quantity === marker.quantity) {
         const referencePoint = this.pointFor(referenceTrace, reference.frequency, reference.quantity);
-        const deltaY = referencePoint.y + 18 > this.geometry.bottom ? referencePoint.y - 32 : referencePoint.y + 14;
-        parts.push(`<g data-marker-delta="${marker.id}" class="marker-delta" pointer-events="none">
-          <path d="M${referencePoint.x},${referencePoint.y} L${point.x},${referencePoint.y} L${point.x},${point.y}" fill="none" stroke="${colors.muted}" stroke-width="1" stroke-dasharray="4 3"/>
-          <text x="${(referencePoint.x + point.x) / 2}" y="${deltaY}" text-anchor="middle" fill="${colors.text}" font-size="10" ${halo}>Δf ${this.deltaFrequencyLabel(marker.frequency - reference.frequency)}</text>
-          <text x="${(referencePoint.x + point.x) / 2}" y="${deltaY + 13}" text-anchor="middle" fill="${colors.text}" font-size="10" ${halo}>Δy ${this.deltaLabel(point.value - referencePoint.value, marker.quantity)}</text>
-        </g>`);
+        if (pointVisible(referencePoint)) {
+          const deltaY = referencePoint.y + 18 > this.geometry.bottom ? referencePoint.y - 32 : referencePoint.y + 14;
+          parts.push(`<g data-marker-delta="${marker.id}" class="marker-delta" pointer-events="none">
+            <path d="M${referencePoint.x},${referencePoint.y} L${point.x},${referencePoint.y} L${point.x},${point.y}" fill="none" stroke="${colors.muted}" stroke-width="1" stroke-dasharray="4 3"/>
+            <text x="${(referencePoint.x + point.x) / 2}" y="${deltaY}" text-anchor="middle" fill="${colors.text}" font-size="10" ${halo}>Δf ${this.deltaFrequencyLabel(marker.frequency - reference.frequency)}</text>
+            <text x="${(referencePoint.x + point.x) / 2}" y="${deltaY + 13}" text-anchor="middle" fill="${colors.text}" font-size="10" ${halo}>Δy ${this.deltaLabel(point.value - referencePoint.value, marker.quantity)}</text>
+          </g>`);
+        }
       }
       const selected = this.state.markers.selectedMarkerId === marker.id;
       const anchor = point.x > this.geometry.right - 150 ? "end" : "start";
@@ -1027,6 +1110,17 @@ export class ChartView {
   private colors(): ChartColors {
     const style = getComputedStyle(document.documentElement);
     const read = (name: string): string => style.getPropertyValue(name).trim();
+    const resolve = (value: string): string => {
+      let current = value.trim();
+      for (let index = 0; index < 4; index += 1) {
+        const match = /^var\(\s*(--[^),\s]+)\s*\)$/.exec(current);
+        if (!match) return current;
+        const next = read(match[1]);
+        if (!next) return current;
+        current = next;
+      }
+      return current;
+    };
     return {
       background: read("--chart-bg"),
       panel: read("--surface-raised"),
@@ -1034,7 +1128,7 @@ export class ChartView {
       axis: read("--chart-axis"),
       text: read("--text-primary"),
       muted: read("--text-secondary"),
-      trace: (id) => traceColor(id, document.documentElement.dataset.effectiveTheme === "dark"),
+      trace: (id) => resolve(traceColor(id, document.documentElement.dataset.effectiveTheme === "dark")),
     };
   }
 
@@ -1050,28 +1144,44 @@ export class ChartView {
     if (bounds.width === 0 || bounds.height === 0) return;
     const deltaX = (pan.clientX - pan.startClientX) * this.width / bounds.width;
     const deltaY = (pan.clientY - pan.startClientY) * this.height / bounds.height;
-    if (!pan.moved && (Math.abs(deltaX) > 0.1 || Math.abs(deltaY) > 0.1)) {
-      this.remember();
-      pan.moved = true;
-    }
     const source = pan.viewport;
     const next = { ...source };
     if (!this.state.frequencyLocked) {
       if (this.mode === "xy-logdb") {
         const shift = deltaX / this.geometry.width * Math.log10(source.maxFrequency / source.minFrequency);
-        next.minFrequency = 10 ** (Math.log10(source.minFrequency) - shift);
-        next.maxFrequency = 10 ** (Math.log10(source.maxFrequency) - shift);
+        const min = 10 ** (Math.log10(source.minFrequency) - shift);
+        const max = 10 ** (Math.log10(source.maxFrequency) - shift);
+        [next.minFrequency, next.maxFrequency] = clampLogRangeToFit(
+          min,
+          max,
+          this.fitViewport.minFrequency,
+          this.fitViewport.maxFrequency,
+        );
       } else {
         const range = source.maxFrequency - source.minFrequency;
         const shift = deltaX / this.geometry.width * range;
-        next.minFrequency = Math.max(Number.MIN_VALUE, source.minFrequency - shift);
-        next.maxFrequency = next.minFrequency + range;
+        [next.minFrequency, next.maxFrequency] = clampLinearRangeToFit(
+          source.minFrequency - shift,
+          source.maxFrequency - shift,
+          this.fitViewport.minFrequency,
+          this.fitViewport.maxFrequency,
+        );
       }
     }
     if (!this.state.valueLocked) {
       const shift = deltaY / this.geometry.height * (source.maxDb - source.minDb);
-      next.minDb = source.minDb + shift;
-      next.maxDb = source.maxDb + shift;
+      [next.minDb, next.maxDb] = clampLinearRangeToFit(
+        source.minDb + shift,
+        source.maxDb + shift,
+        this.fitViewport.minDb,
+        this.fitViewport.maxDb,
+      );
+    }
+    const changed = Object.keys(next).some((key) => next[key as keyof ChartViewport] !== this.state.viewport[key as keyof ChartViewport]);
+    if (!changed) return;
+    if (!pan.moved) {
+      this.remember();
+      pan.moved = true;
     }
     this.state.viewport = next;
     this.render();
@@ -1103,7 +1213,12 @@ export class ChartView {
     const drag = this.measurementDrag;
     if (!drag) return;
     this.updatePointer(event);
+    if (!drag.moved && Math.abs(this.pointer.x - drag.startX) < 4) return;
     const frequency = this.frequencyAtX(this.pointer.x);
+    const current = drag.kind === "ruler"
+      ? rulerById(this.state.rulers, drag.rulerId ?? null)?.frequency
+      : markerById(this.state.markers, drag.markerId ?? null)?.frequency;
+    if (current === undefined || current === frequency) return;
     if (!drag.moved) {
       this.remember();
       drag.moved = true;
@@ -1149,7 +1264,7 @@ export class ChartView {
       if (event.button === 2) {
         this.callbacks.onEditMarker(marker.id);
       } else {
-        this.measurementDrag = { pointerId: event.pointerId, kind: "marker", markerId: marker.id, moved: false };
+        this.measurementDrag = { pointerId: event.pointerId, kind: "marker", markerId: marker.id, startX: this.pointer.x, moved: false };
         this.container.classList.add("is-measurement-dragging");
         this.container.setPointerCapture(event.pointerId);
       }
@@ -1168,7 +1283,7 @@ export class ChartView {
       } else {
         this.render();
         this.callbacks.onChange();
-        this.measurementDrag = { pointerId: event.pointerId, kind: "ruler", rulerId: ruler.id, moved: false };
+        this.measurementDrag = { pointerId: event.pointerId, kind: "ruler", rulerId: ruler.id, startX: this.pointer.x, moved: false };
         this.container.classList.add("is-measurement-dragging");
         this.container.setPointerCapture(event.pointerId);
       }
@@ -1273,17 +1388,34 @@ export class ChartView {
           next.minDb = box.viewport.maxDb - (bottom - this.geometry.top) / this.geometry.height * valueRange;
           next.maxDb = box.viewport.maxDb - (top - this.geometry.top) / this.geometry.height * valueRange;
         }
+        if (!this.state.frequencyLocked) {
+          const clamp = this.mode === "xy-logdb" ? clampLogRangeToFit : clampLinearRangeToFit;
+          [next.minFrequency, next.maxFrequency] = clamp(
+            next.minFrequency,
+            next.maxFrequency,
+            this.fitViewport.minFrequency,
+            this.fitViewport.maxFrequency,
+          );
+        }
+        if (!this.state.valueLocked) {
+          [next.minDb, next.maxDb] = clampLinearRangeToFit(
+            next.minDb,
+            next.maxDb,
+            this.fitViewport.minDb,
+            this.fitViewport.maxDb,
+          );
+        }
       }
     }
     this.boxZoom = null;
     this.container.classList.remove("is-box-zooming");
     if (this.container.hasPointerCapture(event.pointerId)) this.container.releasePointerCapture(event.pointerId);
+    if (next && Object.keys(next).every((key) =>
+      next?.[key as keyof ChartViewport] === this.state.viewport[key as keyof ChartViewport]
+    )) next = null;
     if (next) {
       this.remember();
       this.state.viewport = next;
-      for (const ruler of this.state.rulers.rulers) {
-        ruler.frequency = Math.min(next.maxFrequency, Math.max(next.minFrequency, ruler.frequency));
-      }
     }
     this.render();
     if (next) this.callbacks.onChange();
@@ -1295,14 +1427,14 @@ export class ChartView {
       return;
     }
     if (this.measurementDrag?.pointerId === event.pointerId) {
-      this.updateMeasurement(event);
+      if (event.type === "pointerup" && this.measurementDrag.moved) this.updateMeasurement(event);
       this.measurementDrag = null;
       if (this.container.hasPointerCapture(event.pointerId)) this.container.releasePointerCapture(event.pointerId);
       this.container.classList.remove("is-measurement-dragging");
       return;
     }
     if (this.pan?.pointerId !== event.pointerId) return;
-    this.updatePan();
+    if (event.type === "pointerup") this.updatePan();
     cancelAnimationFrame(this.frame);
     this.pan = null;
     if (this.container.hasPointerCapture(event.pointerId)) this.container.releasePointerCapture(event.pointerId);
@@ -1360,9 +1492,10 @@ export class ChartView {
   };
 
   private handleWheel = (event: WheelEvent): void => {
+    if (this.mode === "smith" || this.mode === "polar") return;
     event.preventDefault();
     this.callbacks.onSelect();
-    const xyMode = this.mode !== "smith" && this.mode !== "polar";
+    const xyMode = true;
     const selectedMarker = xyMode ? markerById(this.state.markers, this.state.markers.selectedMarkerId) : undefined;
     const selectedRuler = xyMode && this.state.showRulers
       ? rulerById(this.state.rulers, this.state.rulers.selectedRulerId)

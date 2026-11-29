@@ -1,3 +1,4 @@
+import { traceId } from "../chart/identity";
 import type { ComplexValue, Trace, TracePoint } from "../chart/model";
 
 export interface SingleEndedPortConfig {
@@ -143,8 +144,9 @@ function readSourceMatrix(data: SingleEndedData): Trace[] {
   return Array.from({ length: expectedCount }, (_, index) => {
     const row = Math.floor(index / data.portCount) + 1;
     const column = index % data.portCount + 1;
-    const trace = byId.get(`S${row}${column}`);
-    if (!trace) throw new Error(`单端数据缺少 S${row}${column} 曲线。`);
+    const id = traceId(row, column);
+    const trace = byId.get(id);
+    if (!trace) throw new Error(`单端数据缺少 S(${row},${column}) 曲线。`);
     return trace;
   });
 }

@@ -73,7 +73,7 @@ export function defaultMixedModePlots(data: MixedModeData, layout: PlotLayout): 
 }
 
 export function mixedModeMapping(data: MixedModeData): string {
-  return data.ports.filter((port) => port.kind !== "common").map((port) => {
+  return data.ports.map((port) => {
     if (port.kind === "single") return `${port.id}=${port.physicalPorts[0]}`;
     return `${port.id}=${port.physicalPorts[0]}+/${port.physicalPorts[1]}−`;
   }).join(" · ");

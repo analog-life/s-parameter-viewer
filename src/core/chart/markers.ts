@@ -74,10 +74,12 @@ export function applyMarkerKey(
       id: next.nextId,
       kind,
       label: kind,
-      pairId: other?.id ?? null,
+      // 差值方向固定为 B − A；重建 A 时由新 A 重新接管已有 B 的引用。
+      pairId: kind === "B" ? other?.id ?? null : null,
     };
     next.nextId += 1;
     next.markers.push(marker);
+    if (kind === "A" && other) other.pairId = marker.id;
     next.selectedMarkerId = marker.id;
     next.referenceMarkerId = marker.id;
     return next;

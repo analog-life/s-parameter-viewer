@@ -101,6 +101,24 @@ async function verticalFrequency(id = 1) {
   return Number(await page.locator(`#chart-0 [data-vertical-line][data-ruler-id="${id}"]`).getAttribute("data-frequency"));
 }
 
+async function assertRulerLabelSpacing(chartId = 0) {
+  const boxes = await page.locator(`#chart-${chartId}`).evaluate((chart) => {
+    const ruler = chart.querySelector("[data-vertical-frequency]");
+    const title = chart.querySelector('[data-axis-title="frequency"]');
+    if (!ruler || !title) return null;
+    const rulerBox = ruler.getBoundingClientRect();
+    const titleBox = title.getBoundingClientRect();
+    return {
+      ruler: { left: rulerBox.left, right: rulerBox.right, top: rulerBox.top, bottom: rulerBox.bottom },
+      title: { left: titleBox.left, right: titleBox.right, top: titleBox.top, bottom: titleBox.bottom },
+    };
+  });
+  assert.ok(boxes, "子图应同时具有标尺频率标签和频率轴标题");
+  const overlap = boxes.ruler.left < boxes.title.right && boxes.ruler.right > boxes.title.left
+    && boxes.ruler.top < boxes.title.bottom && boxes.ruler.bottom > boxes.title.top;
+  assert.equal(overlap, false, `标尺标签与频率轴标题重叠：${JSON.stringify(boxes)}`);
+}
+
 async function openFixture(name) {
   const fileChooserPromise = page.waitForEvent("filechooser");
   await page.locator('.tool-button[data-action="open"]').click();
@@ -169,6 +187,7 @@ try {
   assert.equal(await page.locator(".subplot").count(), 1);
   assert.equal(await page.locator("#chart-0 svg path[data-trace-path]").count(), 4);
   await assertLayout([["S11", "S12", "S21", "S22"]]);
+  await assertRulerLabelSpacing();
   const lightContrast = await contrastMetrics();
   assertContrast(lightContrast);
   await screenshot("single-light");
@@ -188,6 +207,16 @@ try {
   await page.locator('#trace-dialog [data-action="close-trace-dialog"]').last().click();
   assert.equal(await page.locator("#trace-dialog").isVisible(), false);
   await assertLayout([["S12", "S21", "S22", "S11"]]);
+  await page.keyboard.press("u");
+  await assertLayout([["S12", "S21", "S22"]]);
+  assert.equal(await page.locator("#chart-0 svg path[data-trace-path]").count(), 3);
+  await page.keyboard.press("u");
+  await assertLayout([["S11", "S12", "S21", "S22"]]);
+  assert.equal(await page.locator('[data-trace="S11"]').getAttribute("aria-pressed"), "true");
+  await page.locator('[data-trace="S11"]').click();
+  assert.equal(await page.locator('[data-trace="S11"]').getAttribute("aria-pressed"), "false");
+  await page.keyboard.press("u");
+  assert.equal(await page.locator('[data-trace="S11"]').getAttribute("aria-pressed"), "true");
   await screenshot("curve-controls");
 
   await page.locator('[data-menu="file"]').click();
@@ -268,6 +297,13 @@ try {
   assert.ok((await page.locator("#chart-1 [data-reflection-label]").allTextContents()).includes("|Γ|=0.6"));
   const smithPath = await page.locator('#chart-1 path[data-trace-path="S12"]').getAttribute("d");
   await page.locator("#chart-1 svg").hover({ position: { x: 160, y: 100 } });
+  const smithRange = await page.locator("#range-label").textContent();
+  await page.mouse.wheel(0, -100);
+  assert.equal(await page.locator("#range-label").textContent(), smithRange, "史密斯圆滚轮不得修改隐藏 XY 视口");
+  await page.keyboard.press("u");
+  assert.equal(await page.locator("#display-mode").inputValue(), "xy-magnitude-phase", "史密斯圆滚轮不应写入撤销历史");
+  await selectMode("smith");
+  await page.locator("#chart-1 svg").hover({ position: { x: 160, y: 100 } });
   await screenshot("smith");
 
   await selectMode("polar");
@@ -277,6 +313,13 @@ try {
   assert.equal(await page.locator("#chart-1 [data-angle-label]").count(), 12);
   assert.equal(await page.locator("#chart-1 [data-resistance-circle]").count(), 0);
   assert.equal(await page.locator('#chart-1 path[data-trace-path="S12"]').getAttribute("d"), smithPath);
+  const polarRange = await page.locator("#range-label").textContent();
+  await page.locator("#chart-1 svg").hover({ position: { x: 160, y: 100 } });
+  await page.mouse.wheel(0, -100);
+  assert.equal(await page.locator("#range-label").textContent(), polarRange, "极坐标滚轮不得修改隐藏 XY 视口");
+  await page.keyboard.press("u");
+  assert.equal(await page.locator("#display-mode").inputValue(), "smith", "极坐标滚轮不应写入撤销历史");
+  await selectMode("polar");
   await screenshot("polar");
 
   await page.locator('[data-menu="chart"]').click();
@@ -325,6 +368,9 @@ try {
   const initialVerticalFrequency = await verticalFrequency(2);
   let verticalHit = await page.locator('#chart-0 [data-ruler-id="2"] .vertical-hit').boundingBox();
   assert.ok(verticalHit);
+  await page.mouse.click(verticalHit.x + verticalHit.width / 2 + 5, verticalHit.y + verticalHit.height * 0.5);
+  assert.equal(await verticalFrequency(2), initialVerticalFrequency, "单击标尺命中区边缘不应移动标尺");
+  verticalHit = await page.locator('#chart-0 [data-ruler-id="2"] .vertical-hit').boundingBox();
   await page.mouse.move(verticalHit.x + verticalHit.width / 2, verticalHit.y + verticalHit.height * 0.5);
   await page.mouse.down();
   assert.equal(await page.locator("#chart-0").evaluate((element) => element.classList.contains("is-measurement-dragging")), true);
@@ -439,6 +485,9 @@ try {
   await page.keyboard.press("Escape");
   await page.locator("#marker-dialog").waitFor({ state: "hidden" });
   let markerHit = await page.locator(`#chart-0 [data-marker-id="${aId}"] .marker-hit`).boundingBox();
+  await page.mouse.click(markerHit.x + markerHit.width / 2 + 9, markerHit.y + markerHit.height / 2);
+  assert.ok(Math.abs(await markerFrequency(aId) - 1.2e9) < 1, "单击标点命中区边缘不应移动标点");
+  markerHit = await page.locator(`#chart-0 [data-marker-id="${aId}"] .marker-hit`).boundingBox();
   await page.mouse.move(markerHit.x + markerHit.width / 2, markerHit.y + markerHit.height / 2);
   await page.mouse.wheel(0, -100);
   assert.ok(await markerFrequency(aId) > 1.2e9);
@@ -578,17 +627,20 @@ try {
   assert.equal(await page.locator('[data-pairing-row="0"] [data-pairing-single]').inputValue(), "1");
   assert.equal(await page.locator('[data-pairing-row="1"] [data-pairing-positive]').inputValue(), "2");
   assert.equal(await page.locator('[data-pairing-row="1"] [data-pairing-negative]').inputValue(), "3");
-  await page.locator('[data-pairing-add="pair"]').click();
-  assert.equal(await page.locator("[data-pairing-row]").count(), 3);
-  await page.locator('[data-remove-pairing-row="2"]').click();
+  assert.equal(await page.locator('[data-pairing-add="pair"]').isDisabled(), true);
+  assert.equal(await page.locator('[data-pairing-add="single"]').isDisabled(), true);
   assert.equal(await page.locator("[data-pairing-row]").count(), 2);
-  await page.locator('[data-pairing-add="single"]').click();
-  assert.equal(await page.locator("[data-pairing-row]").count(), 3);
-  await page.locator('[data-remove-pairing-row="2"]').click();
+  await page.locator('[data-pairing-row="1"] [data-pairing-kind]').selectOption("single");
+  assert.equal(await page.locator('[data-pairing-row="1"] [data-pairing-single]').inputValue(), "2");
+  assert.equal(await page.locator('[data-pairing-add="pair"]').isDisabled(), true, "只剩一个空闲端口时不能添加差分对");
   await page.locator('[data-pairing-row="0"] [data-pairing-kind]').selectOption("pair");
   assert.equal(await page.locator('[data-pairing-row="0"] [data-pairing-positive]').inputValue(), "1");
+  assert.equal(await page.locator('[data-pairing-row="0"] [data-pairing-negative]').inputValue(), "3");
   await page.locator('[data-pairing-row="0"] [data-pairing-kind]').selectOption("single");
   assert.equal(await page.locator('[data-pairing-row="0"] [data-pairing-single]').inputValue(), "1");
+  await page.locator('[data-pairing-row="1"] [data-pairing-kind]').selectOption("pair");
+  assert.equal(await page.locator('[data-pairing-row="1"] [data-pairing-positive]').inputValue(), "2");
+  assert.equal(await page.locator('[data-pairing-row="1"] [data-pairing-negative]').inputValue(), "3");
   await screenshot("balun-pairing");
   await page.locator('#pairing-form .primary-button').click();
   await page.locator("#pairing-dialog").waitFor({ state: "hidden" });
@@ -597,7 +649,8 @@ try {
     ["S_SE1_SE1", "S_D1_SE1"],
     ["S_C1_SE1", "S_D1_D1"],
   ]);
-  assert.match(await page.locator("#port-mapping").textContent(), /SE1=1 · D1=2\+\/3−/);
+  assert.match(await page.locator("#port-mapping").textContent(), /SE1=1 · D1=2\+\/3− · C1=2\+\/3−/);
+  assert.match(await page.locator("#dataset-description").textContent(), /3 物理端口 → 3 逻辑端口 · Z0 = 50 Ω · Zdiff = 100 Ω · Zcm = 25 Ω/);
   await page.locator('[data-add-trace="0"]').click();
   await page.locator('[data-add-trace-id="S_C1_D1"]').click();
   await page.locator('#trace-dialog [data-action="close-trace-dialog"]').last().click();
@@ -616,7 +669,8 @@ try {
   await page.locator('.tool-button[data-action="layout-1"]').click();
   await page.locator("#parameter-mode").selectOption("mixed-mode");
   await assertLayout([["S_D1_D1", "S_D1_D2", "S_D2_D1", "S_D2_D2"]]);
-  assert.match(await page.locator("#port-mapping").textContent(), /D1=1\+\/2− · D2=3\+\/4−/);
+  assert.match(await page.locator("#port-mapping").textContent(), /D1=1\+\/2− · D2=3\+\/4− · C1=1\+\/2− · C2=3\+\/4−/);
+  assert.match(await page.locator("#dataset-description").textContent(), /4 物理端口 → 4 逻辑端口 · Z0 = 75 Ω · Zdiff = 150 Ω · Zcm = 37.5 Ω/);
   const adjacentDifferentialPath = await page.locator('#chart-0 path[data-trace-path="S_D1_D1"]').getAttribute("d");
   await screenshot("four-port-mixed");
 
@@ -798,6 +852,40 @@ try {
   await page.locator('.tool-button[data-action="fit"]').click();
   assert.deepEqual(await yAxisLabels(0), finalDbTicks);
 
+  await page.locator('[data-menu="view"]').click();
+  await page.locator('#menu-view [data-action="edit-value-range"]').click();
+  await page.locator("#axis-range-input").fill("-10 dB");
+  await page.locator("#axis-range-max-input").fill("0 dB");
+  await page.locator('#axis-range-form .primary-button').click();
+  await page.locator("#axis-range-dialog").waitFor({ state: "hidden" });
+  const quantityLockedTicks = await yAxisLabels(0);
+  await selectMode("xy-logdb");
+  assert.equal(await page.locator('.tool-button[data-action="lock-value"]').getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await yAxisLabels(0), quantityLockedTicks);
+  await selectMode("smith");
+  await selectMode("xy-db");
+  assert.equal(await page.locator('.tool-button[data-action="lock-value"]').getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await yAxisLabels(0), quantityLockedTicks, "同一显示量经史密斯圆往返应保留纵轴范围和锁定");
+  await selectMode("xy-magnitude-phase");
+  assert.equal(await page.locator('.tool-button[data-action="lock-value"]').getAttribute("aria-pressed"), "false");
+  assert.notDeepEqual(await yAxisLabels(0), quantityLockedTicks);
+  await selectMode("xy-db");
+  assert.equal(await page.locator('.tool-button[data-action="lock-value"]').getAttribute("aria-pressed"), "false");
+  assert.deepEqual(await yAxisLabels(0), finalDbTicks, "不同显示量经史密斯圆往返应按 dB 自动适配");
+
+  await page.locator('[data-menu="view"]').click();
+  await page.locator('#menu-view [data-action="edit-frequency-range"]').click();
+  await page.locator("#axis-range-input").fill("1 G");
+  await page.locator("#axis-range-max-input").fill("1.001 G");
+  await page.locator('#axis-range-form .primary-button').click();
+  await page.locator("#axis-range-dialog").waitFor({ state: "hidden" });
+  await page.locator('.tool-button[data-action="lock-frequency"]').click();
+  const narrowRange = await page.locator("#range-label").textContent();
+  await page.locator('.tool-button[data-action="zoom-in"]').click();
+  assert.equal(await page.locator("#range-label").textContent(), narrowRange, "窄于最小跨度的手动范围放大时不得反向扩大");
+  await page.locator('.tool-button[data-action="fit"]').click();
+  assert.deepEqual(await yAxisLabels(0), finalDbTicks);
+
   const dragChart = async (deltaX, deltaY, capture = false) => {
     const bounds = await page.locator("#chart-0 svg").boundingBox();
     assert.ok(bounds);
@@ -816,31 +904,44 @@ try {
   };
   const fittedRange = "1.00 GHz – 2.00 GHz";
   assert.equal(await page.locator("#range-label").textContent(), fittedRange);
+  await page.locator('.tool-button[data-action="zoom-in"]').click();
+  const pannableRange = await page.locator("#range-label").textContent();
+  const pannableTicks = await yAxisLabels(0);
   await dragChart(120, 50, true);
-  assert.notEqual(await page.locator("#range-label").textContent(), fittedRange);
-  assert.notDeepEqual(await yAxisLabels(0), finalDbTicks);
+  assert.notEqual(await page.locator("#range-label").textContent(), pannableRange);
+  assert.notDeepEqual(await yAxisLabels(0), pannableTicks);
   assert.equal(await page.locator('.tool-button[data-action="lock-frequency"]').getAttribute("aria-pressed"), "false");
   assert.equal(await page.locator('.tool-button[data-action="lock-value"]').getAttribute("aria-pressed"), "false");
   await page.locator('.tool-button[data-action="fit"]').click();
   assert.equal(await page.locator("#range-label").textContent(), fittedRange);
   assert.deepEqual(await yAxisLabels(0), finalDbTicks);
 
+  await page.locator('.tool-button[data-action="zoom-in"]').click();
+  const frequencyLockedPanRange = await page.locator("#range-label").textContent();
+  const beforeFrequencyLockedPanTicks = await yAxisLabels(0);
   await page.locator('.tool-button[data-action="lock-frequency"]').click();
   await dragChart(-90, -35);
-  assert.equal(await page.locator("#range-label").textContent(), fittedRange);
-  assert.notDeepEqual(await yAxisLabels(0), finalDbTicks);
+  assert.equal(await page.locator("#range-label").textContent(), frequencyLockedPanRange);
+  assert.notDeepEqual(await yAxisLabels(0), beforeFrequencyLockedPanTicks);
   await page.locator('.tool-button[data-action="fit"]').click();
   assert.deepEqual(await yAxisLabels(0), finalDbTicks);
   await page.locator('.tool-button[data-action="lock-frequency"]').click();
-
-  await page.locator('.tool-button[data-action="lock-value"]').click();
-  await dragChart(70, -45);
-  assert.notEqual(await page.locator("#range-label").textContent(), fittedRange);
-  assert.deepEqual(await yAxisLabels(0), finalDbTicks);
   await page.locator('.tool-button[data-action="fit"]').click();
   assert.equal(await page.locator("#range-label").textContent(), fittedRange);
-  assert.deepEqual(await yAxisLabels(0), finalDbTicks);
+
+  await page.locator('.tool-button[data-action="zoom-in"]').click();
+  const valueLockedPanRange = await page.locator("#range-label").textContent();
+  const valueLockedPanTicks = await yAxisLabels(0);
   await page.locator('.tool-button[data-action="lock-value"]').click();
+  await dragChart(70, -45);
+  assert.notEqual(await page.locator("#range-label").textContent(), valueLockedPanRange);
+  assert.deepEqual(await yAxisLabels(0), valueLockedPanTicks);
+  await page.locator('.tool-button[data-action="fit"]').click();
+  assert.equal(await page.locator("#range-label").textContent(), fittedRange);
+  assert.deepEqual(await yAxisLabels(0), valueLockedPanTicks);
+  await page.locator('.tool-button[data-action="lock-value"]').click();
+  await page.locator('.tool-button[data-action="fit"]').click();
+  assert.deepEqual(await yAxisLabels(0), finalDbTicks);
 
   const boxZoomChart = async (capture = false, tiny = false) => {
     const bounds = await page.locator("#chart-0 svg").boundingBox();
@@ -908,12 +1009,43 @@ try {
   assert.match(await page.locator("#toast").textContent(), /最多支持 16 端口/);
   assert.equal(await page.locator("#chart-0 svg path[data-trace-path]").count(), 6);
 
+  async function standaloneTraceStrokes(source) {
+    assert.doesNotMatch(source, /var\(--trace-/, "独立 SVG 不应包含未解析的曲线颜色变量");
+    const exportPage = await context.newPage();
+    try {
+      await exportPage.setContent(source);
+      const strokes = await exportPage.locator("path[data-trace-path]").evaluateAll((paths) => Object.fromEntries(paths.map((path) => [
+        path.getAttribute("data-trace-path"),
+        { stroke: getComputedStyle(path).stroke, width: getComputedStyle(path).strokeWidth },
+      ])));
+      for (const id of ["S11", "S12", "S21", "S22"]) {
+        assert.ok(strokes[id], `独立 SVG 缺少 ${id}`);
+        assert.notEqual(strokes[id].stroke, "none", `${id} 在独立 SVG 中不可见`);
+        assert.notEqual(strokes[id].stroke, "transparent");
+        assert.ok(Number.parseFloat(strokes[id].width) > 0);
+      }
+      return strokes;
+    } finally {
+      await exportPage.close();
+    }
+  }
+
   const downloadPromise = page.waitForEvent("download");
   await page.locator('.tool-button[data-action="export"]').click();
   const download = await downloadPromise;
   assert.equal(download.suggestedFilename(), "s-parameter-chart.svg");
   const downloadPath = await download.path();
-  assert.match(await readFile(downloadPath, "utf8"), /<svg/);
+  const lightSvg = await readFile(downloadPath, "utf8");
+  assert.match(lightSvg, /<svg/);
+  const lightStrokes = await standaloneTraceStrokes(lightSvg);
+  await page.locator("#theme-toggle").click();
+  const darkDownloadPromise = page.waitForEvent("download");
+  await page.locator('.tool-button[data-action="export"]').click();
+  const darkDownload = await darkDownloadPromise;
+  const darkSvg = await readFile(await darkDownload.path(), "utf8");
+  const darkStrokes = await standaloneTraceStrokes(darkSvg);
+  assert.notEqual(lightStrokes.S11.stroke, darkStrokes.S11.stroke, "SVG 应使用当前主题的实际颜色");
+  await page.locator("#theme-toggle").click();
 
   await page.locator('[data-menu="edit"]').click();
   await page.locator('#menu-edit [data-action="copy-reading"]').click();
@@ -922,6 +1054,7 @@ try {
 
   await page.setViewportSize({ width: 375, height: 812 });
   await assertChartsMatchContainers();
+  await assertRulerLabelSpacing();
   const mobileLayout = await page.evaluate(() => ({
     viewport: innerWidth,
     pageWidth: document.documentElement.scrollWidth,
@@ -987,6 +1120,73 @@ try {
   assert.ok(await page.locator(".pairing-kind").first().evaluate((element) => element.getBoundingClientRect().height >= 44));
   await screenshot("mobile-pairing");
   await page.locator('#pairing-dialog [data-action="close-pairing"]').first().click();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openFixture("single-port-high.s1p");
+  await page.locator('.tool-button[data-action="layout-1x2"]').click();
+  await page.locator('[data-select-plot="1"]').click();
+  assert.equal(await page.locator('[data-plot-title="1"]').textContent(), "空子图");
+  await page.locator('[data-add-trace="1"]').click();
+  await page.locator('[data-add-trace-id="S11"]').click();
+  await page.locator('#trace-dialog [data-action="close-trace-dialog"]').last().click();
+  assert.equal(await page.locator("#range-label").textContent(), "10.0 GHz – 20.0 GHz");
+  await page.locator('.tool-button[data-action="fit"]').click();
+  assert.equal(await page.locator("#range-label").textContent(), "10.0 GHz – 20.0 GHz", "空子图首次添加高频曲线后 F 应保持正确范围");
+
+  await openFixture("eleven-port.s11p");
+  await page.locator('.tool-button[data-action="layout-1"]').click();
+  assert.equal(await page.locator("#chart-0 path[data-trace-path]").count(), 4);
+  await page.locator('[data-add-trace="0"]').click();
+  await page.locator("#trace-search").fill("S(1,11)");
+  assert.equal(await page.locator("[data-add-trace-id]").count(), 1);
+  assert.equal(await page.locator("[data-add-trace-id]").getAttribute("data-add-trace-id"), "S1_11");
+  await page.locator('[data-add-trace-id="S1_11"]').click();
+  await page.locator("#trace-search").fill("S(11,1)");
+  assert.equal(await page.locator("[data-add-trace-id]").count(), 1);
+  assert.equal(await page.locator("[data-add-trace-id]").getAttribute("data-add-trace-id"), "S11_1");
+  await page.locator('[data-add-trace-id="S11_1"]').click();
+  await page.locator('#trace-dialog [data-action="close-trace-dialog"]').last().click();
+  assert.equal(await page.locator('#chart-0 path[data-trace-path="S1_11"]').count(), 1);
+  assert.equal(await page.locator('#chart-0 path[data-trace-path="S11_1"]').count(), 1);
+  assert.deepEqual(await page.locator('[data-trace-item="S1_11"] strong, [data-trace-item="S11_1"] strong').allTextContents(), ["S(1,11)", "S(11,1)"]);
+  await page.locator('[data-remove-trace="S1_11"]').click();
+  assert.equal(await page.locator('#chart-0 path[data-trace-path="S1_11"]').count(), 0);
+  assert.equal(await page.locator('#chart-0 path[data-trace-path="S11_1"]').count(), 1);
+  await page.locator("#parameter-mode").selectOption("mixed-mode");
+  assert.match(await page.locator("#dataset-description").textContent(), /11 物理端口 → 11 逻辑端口/);
+  assert.match(await page.locator("#port-mapping").textContent(), /C5=10\+\/11−/);
+
+  await openFixture("sixteen-port.s16p");
+  assert.match(await page.locator("#dataset-description").textContent(), /16 物理端口/);
+  assert.equal(await page.locator("#chart-0 path[data-trace-path]").count(), 4);
+  await page.locator("#parameter-mode").selectOption("mixed-mode");
+  assert.match(await page.locator("#dataset-description").textContent(), /16 物理端口 → 16 逻辑端口/);
+  assert.match(await page.locator("#port-mapping").textContent(), /C8=15\+\/16−/);
+
+  await openFixture("two-port.s2p");
+  curvePoint = await tracePointClient("S11", 0.5);
+  await page.mouse.move(curvePoint.x, curvePoint.y);
+  await page.keyboard.press("m");
+  const outsideMarkerId = Number(await page.locator('#chart-0 .chart-marker[data-selected="true"]').getAttribute("data-marker-id"));
+  const originalMarkerFrequency = await markerFrequency(outsideMarkerId);
+  const originalRulerFrequency = await verticalFrequency(1);
+  await page.locator('[data-menu="view"]').click();
+  await page.locator('#menu-view [data-action="edit-frequency-range"]').click();
+  await page.locator("#axis-range-input").fill("1.6 G");
+  await page.locator("#axis-range-max-input").fill("2 G");
+  await page.locator('#axis-range-form .primary-button').click();
+  await page.locator("#axis-range-dialog").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#chart-0 [data-marker-id]").count(), 0);
+  assert.equal(await page.locator("#chart-0 [data-vertical-line]").count(), 0);
+  assert.match(await page.locator("#cursor-status").textContent(), /2 个测量对象在视图外/);
+  await page.keyboard.press("q");
+  assert.equal(await page.locator("#marker-frequency").inputValue(), "1.50 GHz", "越界标点应保留真实频率");
+  await page.locator('#marker-form [data-action="close-marker"]').first().click();
+  await page.locator('.tool-button[data-action="lock-frequency"]').click();
+  await page.locator('.tool-button[data-action="fit"]').click();
+  assert.equal(await markerFrequency(outsideMarkerId), originalMarkerFrequency);
+  assert.equal(await verticalFrequency(1), originalRulerFrequency);
+  assert.doesNotMatch(await page.locator("#cursor-status").textContent(), /视图外/);
 
   const performance = await page.evaluate(() => ({
     resources: performance.getEntriesByType("resource").length,

@@ -12,7 +12,7 @@ import {
 } from "./model";
 
 describe("chart model", () => {
-  it("放大缩小视口，且不会缩出原始数据范围", () => {
+  it("围绕当前视口中心连续放大和缩小", () => {
     const zoomed = zoomViewport({ ...DEFAULT_VIEWPORT }, 0.8);
     expect(zoomed.maxFrequency).toBeLessThan(DEFAULT_VIEWPORT.maxFrequency);
     expect(zoomed.minFrequency).toBeGreaterThan(DEFAULT_VIEWPORT.minFrequency);
@@ -20,11 +20,11 @@ describe("chart model", () => {
       DEFAULT_VIEWPORT.maxDb - DEFAULT_VIEWPORT.minDb,
     );
 
-    const restored = zoomViewport(zoomed, 10);
+    const restored = zoomViewport(zoomed, 1.25);
     expect(restored.minFrequency).toBeCloseTo(DEFAULT_VIEWPORT.minFrequency);
     expect(restored.maxFrequency).toBeCloseTo(DEFAULT_VIEWPORT.maxFrequency);
-    expect(restored.minDb).toBe(DEFAULT_VIEWPORT.minDb);
-    expect(restored.maxDb).toBe(DEFAULT_VIEWPORT.maxDb);
+    expect(restored.minDb).toBeCloseTo(DEFAULT_VIEWPORT.minDb);
+    expect(restored.maxDb).toBeCloseTo(DEFAULT_VIEWPORT.maxDb);
   });
 
   it("按数量级格式化频率", () => {
@@ -40,6 +40,30 @@ describe("chart model", () => {
       (DEFAULT_VIEWPORT.maxFrequency - DEFAULT_VIEWPORT.minFrequency) / 2,
     );
     expect((zoomed.minFrequency + zoomed.maxFrequency) / 2).toBeCloseTo(originalCenter);
+  });
+
+  it("手动窄范围和最小跨度处放大不会反向扩大", () => {
+    for (const logFrequency of [true, false]) {
+      const narrow = {
+        ...DEFAULT_VIEWPORT,
+        minFrequency: 1e9,
+        maxFrequency: 1.001e9,
+      };
+      const zoomed = zoomViewport(narrow, 0.8, DEFAULT_VIEWPORT, logFrequency);
+      expect(zoomed.maxFrequency - zoomed.minFrequency).toBeLessThanOrEqual(narrow.maxFrequency - narrow.minFrequency);
+      expect(zoomed.minFrequency).toBe(narrow.minFrequency);
+      expect(zoomed.maxFrequency).toBe(narrow.maxFrequency);
+    }
+  });
+
+  it("手动范围超出数据后缩放仍保持当前中心，不吸附回数据边界", () => {
+    const viewport = { ...DEFAULT_VIEWPORT, minFrequency: 100e6, maxFrequency: 10e9 };
+    const center = Math.sqrt(viewport.minFrequency * viewport.maxFrequency);
+    const zoomed = zoomViewport(viewport, 0.9);
+    expect(Math.sqrt(zoomed.minFrequency * zoomed.maxFrequency)).toBeCloseTo(center);
+    expect(Math.log10(zoomed.maxFrequency / zoomed.minFrequency)).toBeLessThan(Math.log10(viewport.maxFrequency / viewport.minFrequency));
+    const expanded = zoomViewport(viewport, 1.1);
+    expect(Math.log10(expanded.maxFrequency / expanded.minFrequency)).toBeGreaterThan(Math.log10(viewport.maxFrequency / viewport.minFrequency));
   });
 
   it("使用十进位工程标号格式化 LogdB 横轴", () => {

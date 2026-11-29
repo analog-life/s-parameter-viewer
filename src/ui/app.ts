@@ -561,7 +561,7 @@ export function renderApp(root: HTMLElement): void {
     const selectedRulerId = chart.state.rulers.selectedRulerId;
     const selectedRulerFrequency = selectedRulerId === null ? null : chart.rulerFrequency(selectedRulerId);
     if (cursor) {
-      cursor.textContent = chart.traceIds.length === 0
+      const reading = chart.traceIds.length === 0
         ? "当前子图未添加曲线"
         : selectedMarker
           ? `${selectedMarker.label} · ${selectedMarker.traceLabel} · ${formatFrequency(selectedMarker.frequency)} · ${selectedMarker.valueLabel} · Q 编辑 · Del 删除`
@@ -570,6 +570,8 @@ export function renderApp(root: HTMLElement): void {
             : chart.state.showRulers && chart.state.rulers.rulers.length > 0
               ? chart.cursorText()
               : "V 添加标尺 · M／D 标点 · A／B 配对";
+      const outsideCount = chart.outOfRangeMeasurementCount;
+      cursor.textContent = `${reading}${outsideCount > 0 ? ` · ${outsideCount} 个测量对象在视图外` : ""}`;
     }
   }
 
@@ -741,8 +743,10 @@ export function renderApp(root: HTMLElement): void {
     traceMetadata = new Map(traces.map((trace) => [trace.id, trace]));
     activePlotIndex = 0;
     buildCharts();
-    requiredElement<HTMLElement>("#dataset-description").textContent =
-      `${currentFileName} · ${sourceData.portCount} 物理端口 · ${sourceData.referenceResistance} Ω`;
+    const referenceResistance = sourceData.referenceResistance;
+    requiredElement<HTMLElement>("#dataset-description").textContent = parameterMode === "mixed-mode" && mixedModeData
+      ? `${currentFileName} · ${sourceData.portCount} 物理端口 → ${mixedModeData.portCount} 逻辑端口 · Z0 = ${referenceResistance} Ω · Zdiff = ${referenceResistance * 2} Ω · Zcm = ${referenceResistance / 2} Ω`
+      : `${currentFileName} · ${sourceData.portCount} 物理端口 · ${referenceResistance} Ω`;
     requiredElement<HTMLElement>("#point-count").textContent = `${currentPointCount} 频点`;
     syncChartUi();
   }
@@ -764,10 +768,33 @@ export function renderApp(root: HTMLElement): void {
       : "已切换为原始单端视图";
   }
 
+  function availablePairingPorts(config = pairingDraft): number[] {
+    const used = new Set(config.ports.flatMap((item) => item.kind === "single"
+      ? [item.port]
+      : [item.positive, item.negative]));
+    return Array.from({ length: sourceData.portCount }, (_, index) => index + 1)
+      .filter((port) => !used.has(port));
+  }
+
+  function syncPairingAvailability(): void {
+    const available = availablePairingPorts().length;
+    const single = pairingDialog.querySelector<HTMLButtonElement>('[data-pairing-add="single"]');
+    const pair = pairingDialog.querySelector<HTMLButtonElement>('[data-pairing-add="pair"]');
+    if (single) {
+      single.disabled = available < 1;
+      single.title = available < 1 ? "所有物理端口均已配置" : "添加一个单端端口";
+    }
+    if (pair) {
+      pair.disabled = available < 2;
+      pair.title = available < 2 ? "添加差分对至少需要两个空闲物理端口" : "添加一个差分对";
+    }
+  }
+
   function renderPairingEditor(): void {
     pairingRows.innerHTML = pairingRowsMarkup(pairingDraft, sourceData.portCount);
     pairingError.hidden = true;
     pairingError.textContent = "";
+    syncPairingAvailability();
     createIcons({ icons, root: pairingDialog, attrs: { "stroke-width": 1.7, "aria-hidden": "true" } });
   }
 
@@ -972,7 +999,14 @@ export function renderApp(root: HTMLElement): void {
         }
         break;
       case "undo":
-        if (chart) toast(chart.undo() ? "已撤销当前子图的上一步操作。" : "当前子图没有可撤销的操作。");
+        if (chart) {
+          const undone = chart.undo();
+          if (undone) {
+            rebuildLegend(activePlotIndex);
+            syncChartUi();
+          }
+          toast(undone ? "已撤销当前子图的上一步操作。" : "当前子图没有可撤销的操作。");
+        }
         break;
       case "toggle-legend":
         showLegend = !showLegend;
@@ -1037,20 +1071,21 @@ export function renderApp(root: HTMLElement): void {
     const pairingAdd = target?.closest<HTMLButtonElement>("[data-pairing-add]");
     if (pairingAdd) {
       pairingDraft = readPairingConfig(pairingRows);
-      const used = new Set(pairingDraft.ports.flatMap((item) => item.kind === "single"
-        ? [item.port]
-        : [item.positive, item.negative]));
-      const available = Array.from({ length: sourceData.portCount }, (_, index) => index + 1)
-        .filter((port) => !used.has(port));
-      if (pairingAdd.dataset.pairingAdd === "single") {
-        pairingDraft = { ports: [...pairingDraft.ports, { kind: "single", port: available[0] ?? 1 }] };
-      } else {
-        pairingDraft = { ports: [...pairingDraft.ports, {
-          kind: "pair",
-          positive: available[0] ?? 1,
-          negative: available[1] ?? available[0] ?? 1,
-        }] };
+      const available = availablePairingPorts();
+      const kind = pairingAdd.dataset.pairingAdd;
+      const required = kind === "single" ? 1 : 2;
+      if (pairingAdd.disabled || available.length < required) {
+        pairingError.textContent = kind === "single"
+          ? "所有物理端口均已配置，请先删除或合并现有配置行。"
+          : "添加差分对至少需要两个空闲物理端口。";
+        pairingError.hidden = false;
+        return;
       }
+      pairingDraft = {
+        ports: [...pairingDraft.ports, kind === "single"
+          ? { kind: "single", port: available[0] }
+          : { kind: "pair", positive: available[0], negative: available[1] }],
+      };
       renderPairingEditor();
       return;
     }
@@ -1223,24 +1258,37 @@ export function renderApp(root: HTMLElement): void {
 
   pairingRows.addEventListener("change", (event) => {
     pairingError.hidden = true;
-    if (event.target instanceof HTMLSelectElement && event.target.matches("[data-pairing-kind]")) {
+    if (!(event.target instanceof HTMLSelectElement)) return;
+    if (!event.target.matches("[data-pairing-kind]")) {
+      // 普通端口选择直接同步草稿，后续类型切换不依赖已变化的 DOM 结构。
       pairingDraft = readPairingConfig(pairingRows);
-      const index = Number(event.target.closest<HTMLElement>("[data-pairing-row]")?.dataset.pairingRow);
-      const current = pairingDraft.ports[index];
-      if (event.target.value === "single") {
-        const port = current.kind === "single" ? current.port : current.positive;
-        pairingDraft = { ports: pairingDraft.ports.map((item, itemIndex) => itemIndex === index
-          ? { kind: "single", port }
-          : item) };
-      } else if (event.target.value === "pair") {
-        const positive = current.kind === "pair" ? current.positive : current.port;
-        const negative = current.kind === "pair" ? current.negative : current.port === 1 ? 2 : 1;
-        pairingDraft = { ports: pairingDraft.ports.map((item, itemIndex) => itemIndex === index
-          ? { kind: "pair", positive, negative }
-          : item) };
-      }
-      renderPairingEditor();
+      syncPairingAvailability();
+      return;
     }
+    const index = Number(event.target.closest<HTMLElement>("[data-pairing-row]")?.dataset.pairingRow);
+    const current = pairingDraft.ports[index];
+    const nextKind = event.target.value;
+    if (!current || (nextKind !== "single" && nextKind !== "pair") || nextKind === current.kind) return;
+    if (nextKind === "single") {
+      const port = current.kind === "pair" ? current.positive : current.port;
+      pairingDraft = { ports: pairingDraft.ports.map((item, itemIndex) => itemIndex === index
+        ? { kind: "single", port }
+        : item) };
+    } else {
+      const positive = current.kind === "single" ? current.port : current.positive;
+      const otherRows = { ports: pairingDraft.ports.filter((_, itemIndex) => itemIndex !== index) };
+      const negative = availablePairingPorts(otherRows).find((port) => port !== positive);
+      if (negative === undefined) {
+        event.target.value = current.kind;
+        pairingError.textContent = "切换为差分对还需要一个空闲物理端口。";
+        pairingError.hidden = false;
+        return;
+      }
+      pairingDraft = { ports: pairingDraft.ports.map((item, itemIndex) => itemIndex === index
+        ? { kind: "pair", positive, negative }
+        : item) };
+    }
+    renderPairingEditor();
   });
 
   pairingForm.addEventListener("submit", (event) => {

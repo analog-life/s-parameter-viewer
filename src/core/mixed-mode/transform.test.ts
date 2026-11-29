@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import threePort from "../../../tests/fixtures/three-port.s3p?raw";
 import fourPort from "../../../tests/fixtures/four-port.s4p?raw";
+import elevenPort from "../../../tests/fixtures/eleven-port.s11p?raw";
+import sixteenPort from "../../../tests/fixtures/sixteen-port.s16p?raw";
 import type { ComplexValue, TracePoint } from "../chart/model";
 import { parseTouchstone, type TouchstoneData } from "../touchstone/parser";
 import { transformToMixedMode, type MixedModeConfig, type MixedModeData } from "./transform";
@@ -136,6 +138,21 @@ describe("混合模 S 参数变换", () => {
       real: -tracePoint(adjacent, "C1", "D1").real,
       imag: -tracePoint(adjacent, "C1", "D1").imag,
     }, 1e9);
+  });
+
+  it.each([
+    { portCount: 11, source: elevenPort, name: "eleven-port.s11p" },
+    { portCount: 16, source: sixteenPort, name: "sixteen-port.s16p" },
+  ])("支持 $portCount 端口完整混合模变换", ({ portCount, source, name }) => {
+    const data = parseTouchstone(name, source);
+    const result = transformToMixedMode(data, {
+      ports: Array.from({ length: portCount }, (_, index) => ({ kind: "single", port: index + 1 })),
+    });
+    expect(result.portCount).toBe(portCount);
+    expect(result.pointCount).toBe(1);
+    expect(result.traces).toHaveLength(portCount ** 2);
+    expect(result.ports.every((port) => port.referenceResistance === 50)).toBe(true);
+    expect(tracePoint(result, "SE11", "SE1").real).toBe(1101);
   });
 
   it("拒绝重复、遗漏、越界及无效差分对配置", () => {

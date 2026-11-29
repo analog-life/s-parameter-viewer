@@ -81,8 +81,11 @@ export function createViewport(
   };
 }
 
-const clamp = (value: number, min: number, max: number): number =>
-  Math.min(max, Math.max(min, value));
+function zoomSpan(currentSpan: number, factor: number, minimumSpan: number): number {
+  if (!Number.isFinite(factor) || factor <= 0 || factor === 1) return currentSpan;
+  if (factor < 1) return Math.min(currentSpan, Math.max(currentSpan * factor, minimumSpan));
+  return currentSpan * factor;
+}
 
 function zoomLogRange(
   min: number,
@@ -94,12 +97,12 @@ function zoomLogRange(
   const logMin = Math.log10(min);
   const logMax = Math.log10(max);
   const originalSpan = Math.log10(originalMax) - Math.log10(originalMin);
-  const span = clamp((logMax - logMin) * factor, originalSpan / 1000, originalSpan);
+  const currentSpan = logMax - logMin;
+  const minimumSpan = originalSpan / 1000;
+  if (factor < 1 && currentSpan <= minimumSpan) return [min, max];
+  const span = zoomSpan(currentSpan, factor, minimumSpan);
   const center = (logMin + logMax) / 2;
-  const centeredMin = center - span / 2;
-  const originalLogMin = Math.log10(originalMin);
-  const originalLogMax = Math.log10(originalMax);
-  const nextMin = clamp(centeredMin, originalLogMin, originalLogMax - span);
+  const nextMin = center - span / 2;
   return [10 ** nextMin, 10 ** (nextMin + span)];
 }
 
@@ -109,11 +112,12 @@ function zoomLinearRange(
   factor: number,
   originalMin: number,
   originalMax: number,
+  minimum = -Infinity,
 ): [number, number] {
   const originalSpan = originalMax - originalMin;
-  const span = clamp((max - min) * factor, originalSpan / 1000, originalSpan);
+  const span = zoomSpan(max - min, factor, originalSpan / 1000);
   const center = (min + max) / 2;
-  const nextMin = clamp(center - span / 2, originalMin, originalMax - span);
+  const nextMin = Math.max(minimum, center - span / 2);
   return [nextMin, nextMin + span];
 }
 
@@ -123,14 +127,22 @@ export function zoomViewport(
   bounds: Readonly<ChartViewport> = DEFAULT_VIEWPORT,
   logFrequency = true,
 ): ChartViewport {
-  const zoomFrequency = logFrequency ? zoomLogRange : zoomLinearRange;
-  const [minFrequency, maxFrequency] = zoomFrequency(
-    viewport.minFrequency,
-    viewport.maxFrequency,
-    factor,
-    bounds.minFrequency,
-    bounds.maxFrequency,
-  );
+  const [minFrequency, maxFrequency] = logFrequency
+    ? zoomLogRange(
+      viewport.minFrequency,
+      viewport.maxFrequency,
+      factor,
+      bounds.minFrequency,
+      bounds.maxFrequency,
+    )
+    : zoomLinearRange(
+      viewport.minFrequency,
+      viewport.maxFrequency,
+      factor,
+      bounds.minFrequency,
+      bounds.maxFrequency,
+      Number.MIN_VALUE,
+    );
   const [minDb, maxDb] = zoomLinearRange(
     viewport.minDb,
     viewport.maxDb,
