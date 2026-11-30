@@ -287,6 +287,12 @@ button:disabled {
   gap: 3px;
 }
 
+.preferences-tools {
+  position: sticky;
+  inset-inline-end: 0;
+  background: var(--surface-raised);
+}
+
 .tool-button {
   display: inline-grid;
   flex: 0 0 auto;
@@ -554,6 +560,7 @@ button:disabled {
 dialog {
   width: min(460px, calc(100% - 32px));
   max-height: calc(100dvh - 48px);
+  margin: auto;
   padding: 0;
   overflow: auto;
   border: 1px solid var(--border-subtle);
@@ -725,6 +732,16 @@ dialog form,
   margin: 0;
   padding: 0 20px 18px;
   line-height: 1.7;
+}
+
+.file-error-name {
+  display: block;
+  padding: 14px 20px 6px;
+  overflow-wrap: anywhere;
+}
+
+.file-error-name + p {
+  overflow-wrap: anywhere;
 }
 
 .about-product {
@@ -1069,6 +1086,10 @@ select:focus-visible {
   font-size: 10px;
   font-weight: 600;
   content: "当前";
+}
+
+:lang(en) .subplot.is-selected .subplot-select strong::after {
+  content: "Active";
 }
 
 .subplot .legend {

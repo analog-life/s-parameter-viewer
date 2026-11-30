@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { traceId } from "../chart/identity";
 import type { ComplexValue, Trace, TracePoint } from "../chart/model";
 
@@ -31,6 +32,7 @@ export interface MixedModePort {
 export interface SingleEndedData {
   portCount: number;
   referenceResistance: number;
+  referenceResistances?: readonly number[];
   traces: readonly Trace[];
 }
 
@@ -50,9 +52,9 @@ function zeroMatrix(size: number): number[][] {
 
 function validatePhysicalPort(port: number, portCount: number, used: Set<number>): void {
   if (!Number.isInteger(port) || port < 1 || port > portCount) {
-    throw new Error(`物理端口 ${port} 超出 1–${portCount} 的有效范围。`);
+    throw new Error(t(`物理端口 ${port} 超出 1–${portCount} 的有效范围。`, `Physical port ${port} is outside the range 1–${portCount}.`));
   }
-  if (used.has(port)) throw new Error(`物理端口 ${port} 被重复配置。`);
+  if (used.has(port)) throw new Error(t(`物理端口 ${port} 被重复配置。`, `Physical port ${port} is configured more than once.`));
   used.add(port);
 }
 
@@ -61,11 +63,11 @@ function createLogicalPorts(
   referenceResistance: number,
   config: MixedModeConfig,
 ): { ports: MixedModePort[]; transform: number[][] } {
-  if (!Number.isInteger(portCount) || portCount < 1) throw new Error("端口数必须是正整数。");
+  if (!Number.isInteger(portCount) || portCount < 1) throw new Error(t("端口数必须是正整数。", "The port count must be a positive integer."));
   if (!Number.isFinite(referenceResistance) || referenceResistance <= 0) {
-    throw new Error("单端参考阻抗必须是正数。");
+    throw new Error(t("单端参考阻抗必须是正数。", "The single-ended reference impedance must be positive."));
   }
-  if (config.ports.length === 0) throw new Error("至少需要配置一个单端端口或差分对。");
+  if (config.ports.length === 0) throw new Error(t("至少需要配置一个单端端口或差分对。", "Configure at least one single-ended port or differential pair."));
 
   const used = new Set<number>();
   const singles: SingleEndedPortConfig[] = [];
@@ -75,7 +77,7 @@ function createLogicalPorts(
       validatePhysicalPort(item.port, portCount, used);
       singles.push(item);
     } else {
-      if (item.positive === item.negative) throw new Error("差分对的正端与负端不能相同。");
+      if (item.positive === item.negative) throw new Error(t("差分对的正端与负端不能相同。", "The positive and negative sides of a differential pair must use different ports."));
       validatePhysicalPort(item.positive, portCount, used);
       validatePhysicalPort(item.negative, portCount, used);
       pairs.push(item);
@@ -83,7 +85,7 @@ function createLogicalPorts(
   }
   if (used.size !== portCount) {
     const missing = Array.from({ length: portCount }, (_, index) => index + 1).filter((port) => !used.has(port));
-    throw new Error(`物理端口 ${missing.join("、")} 尚未配置为单端端口或差分对。`);
+    throw new Error(t(`物理端口 ${missing.join("、")} 尚未配置为单端端口或差分对。`, `Assign physical ports ${missing.join(", ")} to single-ended ports or differential pairs.`));
   }
 
   const ports: MixedModePort[] = [];
@@ -123,48 +125,53 @@ function createLogicalPorts(
   return { ports, transform };
 }
 
-function portName(port: MixedModePort): string {
-  if (port.kind === "single") return `单端端口 ${port.id}（物理端口 ${port.physicalPorts[0]}）`;
+function portName(port: MixedModePort, english: boolean): string {
   const [positive, negative] = port.physicalPorts;
+  if (english) {
+    if (port.kind === "single") return `Single-ended port ${port.id} (physical port ${positive})`;
+    return `${port.kind === "differential" ? "Differential" : "Common-mode"} port ${port.id} (physical ports ${positive}+/${negative}−)`;
+  }
+  if (port.kind === "single") return `单端端口 ${port.id}（物理端口 ${positive}）`;
   return `${port.kind === "differential" ? "差模" : "共模"}端口 ${port.id}（物理端口 ${positive}+／${negative}−）`;
 }
 
-function traceDescription(output: MixedModePort, input: MixedModePort): string {
-  if (output.id === input.id) return `${portName(output)}反射系数`;
-  return `${portName(input)} → ${portName(output)}传输系数`;
+function traceDescription(output: MixedModePort, input: MixedModePort, english = false): string {
+  const destination = portName(output, english);
+  if (output.id === input.id) return `${destination}${english ? " reflection coefficient" : "反射系数"}`;
+  return `${portName(input, english)} → ${destination}${english ? " transmission coefficient" : "传输系数"}`;
 }
 
 function readSourceMatrix(data: SingleEndedData): Trace[] {
   const expectedCount = data.portCount ** 2;
   if (data.traces.length !== expectedCount) {
-    throw new Error(`单端数据应包含 ${expectedCount} 条 S 参数曲线。`);
+    throw new Error(t(`单端数据应包含 ${expectedCount} 条 S 参数曲线。`, `Single-ended data must contain ${expectedCount} S-parameter traces.`));
   }
   const byId = new Map(data.traces.map((trace) => [trace.id, trace]));
-  if (byId.size !== expectedCount) throw new Error("单端数据包含重复的 S 参数曲线编号。");
+  if (byId.size !== expectedCount) throw new Error(t("单端数据包含重复的 S 参数曲线编号。", "Single-ended data contains duplicate S-parameter trace IDs."));
   return Array.from({ length: expectedCount }, (_, index) => {
     const row = Math.floor(index / data.portCount) + 1;
     const column = index % data.portCount + 1;
     const id = traceId(row, column);
     const trace = byId.get(id);
-    if (!trace) throw new Error(`单端数据缺少 S(${row},${column}) 曲线。`);
+    if (!trace) throw new Error(t(`单端数据缺少 S(${row},${column}) 曲线。`, `Single-ended data is missing the S(${row},${column}) trace.`));
     return trace;
   });
 }
 
 function validatePoints(source: readonly Trace[]): number {
   const pointCount = source[0].points.length;
-  if (pointCount === 0) throw new Error("单端数据没有可转换的频点。");
+  if (pointCount === 0) throw new Error(t("单端数据没有可转换的频点。", "Single-ended data contains no frequencies to convert."));
   for (const trace of source) {
-    if (trace.points.length !== pointCount) throw new Error(`曲线 ${trace.id} 的频点数量与其他曲线不一致。`);
+    if (trace.points.length !== pointCount) throw new Error(t(`曲线 ${trace.id} 的频点数量与其他曲线不一致。`, `Trace ${trace.id} has a different number of frequency points.`));
     trace.points.forEach((point, index) => {
-      if (!Number.isFinite(point.frequency) || point.frequency <= 0) {
-        throw new Error(`曲线 ${trace.id} 包含无效频率。`);
+      if (!Number.isFinite(point.frequency) || point.frequency < 0) {
+        throw new Error(t(`曲线 ${trace.id} 包含无效频率。`, `Trace ${trace.id} contains an invalid frequency.`));
       }
       if (!Number.isFinite(point.real) || !Number.isFinite(point.imag)) {
-        throw new Error(`曲线 ${trace.id} 包含无效复数数值。`);
+        throw new Error(t(`曲线 ${trace.id} 包含无效复数数值。`, `Trace ${trace.id} contains an invalid complex value.`));
       }
       if (point.frequency !== source[0].points[index].frequency) {
-        throw new Error(`曲线 ${trace.id} 的频点与其他曲线不一致。`);
+        throw new Error(t(`曲线 ${trace.id} 的频点与其他曲线不一致。`, `Trace ${trace.id} uses different frequency points.`));
       }
     });
   }
@@ -181,6 +188,9 @@ function addScaled(target: ComplexValue, source: ComplexValue, scale: number): v
  * 适用于所有物理端口使用相同实数参考阻抗的功率波归一化；输入数据不会被修改。
  */
 export function transformToMixedMode(data: SingleEndedData, config: MixedModeConfig): MixedModeData {
+  if (data.referenceResistances?.some((value) => value !== data.referenceResistance)) {
+    throw new Error(t("混合模转换需要各端口使用相同的参考阻抗。", "Mixed-mode conversion requires the same reference resistance on all ports."));
+  }
   const source = readSourceMatrix(data);
   const pointCount = validatePoints(source);
   const { ports, transform } = createLogicalPorts(data.portCount, data.referenceResistance, config);
@@ -189,6 +199,7 @@ export function transformToMixedMode(data: SingleEndedData, config: MixedModeCon
     id: `S_${output.id}_${input.id}`,
     label: `S(${output.id}←${input.id})`,
     description: traceDescription(output, input),
+    descriptionEn: traceDescription(output, input, true),
     points: [],
   })));
 
@@ -220,7 +231,7 @@ export function transformToMixedMode(data: SingleEndedData, config: MixedModeCon
         }
         const value = mixed[row][column];
         if (!Number.isFinite(value.real) || !Number.isFinite(value.imag)) {
-          throw new Error("混合模转换结果超出有效数字范围。");
+          throw new Error(t("混合模转换结果超出有效数字范围。", "The mixed-mode result is out of numeric range."));
         }
         const point: TracePoint = {
           frequency: single[0].frequency,

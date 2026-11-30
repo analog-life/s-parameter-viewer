@@ -1,13 +1,16 @@
+import { t } from "../i18n";
 import {
   complexAtFrequency,
   createViewport,
   formatFrequency,
   formatLogFrequency,
+  nearestComplexFrequency,
   nearestFrequencyForValue,
   quantityValue,
   valueAtFrequency,
   zoomViewport,
   type ChartViewport,
+  type ComplexValue,
   type Trace,
   type TraceId,
   type TraceQuantity,
@@ -36,6 +39,7 @@ import {
 } from "../core/chart/rulers";
 import { traceColor } from "../core/chart/palette";
 import { DISPLAY_MODE_LABELS, type DisplayMode } from "../core/chart/layout";
+import { shellLabel } from "./shell-language";
 
 export type AxisKind = "frequency" | "value";
 export type AxisBound = "min" | "max";
@@ -152,10 +156,11 @@ function axisEndpoint(
   anchor: "start" | "end",
   color: string,
 ): string {
-  const axisLabel = axis === "frequency" ? "横轴" : "纵轴";
-  const boundLabel = bound === "min" ? "最小值" : "最大值";
+  const axisLabel = axis === "frequency" ? t("横轴", "X-axis") : t("纵轴", "Y-axis");
+  const boundLabel = bound === "min" ? t("最小值", "minimum") : t("最大值", "maximum");
+  const editLabel = t(`编辑${axisLabel}${boundLabel}`, `Edit ${axisLabel} ${boundLabel}`);
   const tickAttribute = axis === "value" ? "data-y-tick" : "";
-  return `<text ${tickAttribute} class="axis-endpoint" data-axis="${axis}" data-bound="${bound}" x="${x}" y="${y}" text-anchor="${anchor}" fill="${color}" font-size="11" tabindex="0" role="button" aria-label="编辑${axisLabel}${boundLabel} ${label}">${label}</text>`;
+  return `<text ${tickAttribute} class="axis-endpoint" data-axis="${axis}" data-bound="${bound}" x="${x}" y="${y}" text-anchor="${anchor}" fill="${color}" font-size="11" tabindex="0" role="button" aria-label="${editLabel} ${label}">${label}</text>`;
 }
 
 export interface MarkerDetails {
@@ -164,8 +169,7 @@ export interface MarkerDetails {
   frequency: number;
   traceId: TraceId;
   traceLabel: string;
-  quantity: TraceQuantity;
-  value: number;
+  quantity: MarkerLocation["quantity"];
   valueLabel: string;
 }
 
@@ -186,6 +190,7 @@ export class ChartView {
     rulerId?: number;
     markerId?: number;
     startX: number;
+    startY: number;
     moved: boolean;
   } | null = null;
   private pan: {
@@ -220,13 +225,14 @@ export class ChartView {
     this.mode = callbacks.mode ?? "xy-db";
     this.lastXyQuantity = this.xyQuantity();
     const initialTraces = traces.filter((trace) => this.assignedTraces.includes(trace.id));
-    this.fitViewport = createViewport(initialTraces.length > 0 ? initialTraces : traces, this.lastXyQuantity);
+    this.fitViewport = createViewport(initialTraces.length > 0 ? initialTraces : traces, this.lastXyQuantity, this.mode === "xy-logdb");
     this.state = {
       viewport: { ...this.fitViewport },
       visibleTraces: new Set<TraceId>(callbacks.traceIds),
       showGrid: true,
       showRulers: true,
-      rulers: createRulerCollection(Math.sqrt(this.fitViewport.minFrequency * this.fitViewport.maxFrequency)),
+      rulers: createRulerCollection(this.fitViewport.minFrequency === 0 ? this.fitViewport.maxFrequency / 2
+        : Math.sqrt(this.fitViewport.minFrequency * this.fitViewport.maxFrequency)),
       markers: createMarkerCollection(),
       frequencyLocked: false,
       valueLocked: false,
@@ -255,6 +261,10 @@ export class ChartView {
 
   get traceIds(): TraceId[] {
     return [...this.assignedTraces];
+  }
+
+  get isCircular(): boolean {
+    return this.mode === "smith" || this.mode === "polar";
   }
 
   private remember(): void {
@@ -296,7 +306,12 @@ export class ChartView {
     const marker = markerById(this.state.markers, id);
     if (!marker) return null;
     const trace = this.traces.find((item) => item.id === marker.traceId);
-    const value = trace ? valueAtFrequency(trace, marker.frequency, marker.quantity) : Number.NaN;
+    let valueLabel = "—";
+    if (trace) {
+      const point = complexAtFrequency(trace, marker.frequency);
+      valueLabel = marker.quantity === "complex" ? this.complexMarkerReading(point)
+        : this.formatQuantity(quantityValue(point, marker.quantity), marker.quantity);
+    }
     return {
       id: marker.id,
       label: marker.label,
@@ -304,23 +319,30 @@ export class ChartView {
       traceId: marker.traceId,
       traceLabel: trace?.label ?? marker.traceId,
       quantity: marker.quantity,
-      value,
-      valueLabel: this.formatQuantity(value, marker.quantity),
+      valueLabel,
     };
   }
 
-  private validateFrequency(frequency: number, subject: "标点" | "标尺"): void {
-    if (!Number.isFinite(frequency) || frequency <= 0) throw new Error(`${subject}频率必须大于 0。`);
-    const { minFrequency, maxFrequency } = this.state.viewport;
+  private validateFrequency(frequency: number, subject: "marker" | "ruler", trace?: Trace): void {
+    const label = subject === "marker" ? t("标点", "Marker") : t("标尺", "Ruler");
+    if (!Number.isFinite(frequency) || frequency < 0) {
+      throw new Error(t(`${label}频率必须是非负有限数值。`, `${label} frequency must be finite and non-negative.`));
+    }
+    const minFrequency = trace?.points[0]?.frequency ?? this.state.viewport.minFrequency;
+    const maxFrequency = trace?.points.at(-1)?.frequency ?? this.state.viewport.maxFrequency;
     if (frequency < minFrequency || frequency > maxFrequency) {
-      throw new Error(`${subject}频率必须在 ${formatFrequency(minFrequency)} 至 ${formatFrequency(maxFrequency)} 之间。`);
+      const minimum = formatFrequency(minFrequency);
+      const maximum = formatFrequency(maxFrequency);
+      throw new Error(t(`${label}频率必须在 ${minimum} 至 ${maximum} 之间。`,
+        `${label} frequency must be between ${minimum} and ${maximum}.`));
     }
   }
 
   setMarkerFrequency(id: number, frequency: number): void {
-    this.validateFrequency(frequency, "标点");
     const marker = markerById(this.state.markers, id);
-    if (!marker) throw new Error("找不到要编辑的标点。");
+    if (!marker) throw new Error(t("找不到要编辑的标点。", "The marker to edit could not be found."));
+    const trace = marker.quantity === "complex" ? this.traces.find((item) => item.id === marker.traceId) : undefined;
+    this.validateFrequency(frequency, "marker", trace);
     if (marker.frequency === frequency) return;
     this.remember();
     this.state.markers = moveMarker(this.state.markers, id, frequency);
@@ -331,8 +353,9 @@ export class ChartView {
   setMarkerValue(id: number, target: number): ValueSearchResult & { value: number } {
     const marker = markerById(this.state.markers, id);
     const trace = marker ? this.traces.find((item) => item.id === marker.traceId) : undefined;
-    if (!marker || !trace) throw new Error("找不到标点所属曲线。");
-    if (!Number.isFinite(target)) throw new Error("标点的值必须是有限数值。");
+    if (!marker || !trace) throw new Error(t("找不到标点所属曲线。", "The marker's trace could not be found."));
+    if (marker.quantity === "complex") throw new Error(t("圆图标点只能按频率定位。", "Enter a frequency to position a Smith or polar marker."));
+    if (!Number.isFinite(target)) throw new Error(t("标点的值必须是有限数值。", "The marker value must be a finite number."));
     const { minFrequency, maxFrequency } = this.state.viewport;
     const result = nearestFrequencyForValue(
       trace,
@@ -356,9 +379,9 @@ export class ChartView {
   }
 
   setRulerFrequency(id: number, frequency: number): void {
-    this.validateFrequency(frequency, "标尺");
+    this.validateFrequency(frequency, "ruler");
     const ruler = rulerById(this.state.rulers, id);
-    if (!ruler) throw new Error("找不到要编辑的标尺。");
+    if (!ruler) throw new Error(t("找不到要编辑的标尺。", "The ruler to edit could not be found."));
     if (ruler.frequency === frequency) return;
     this.remember();
     this.state.rulers = moveRuler(this.state.rulers, id, frequency);
@@ -408,7 +431,7 @@ export class ChartView {
   }
 
   addVerticalRuler(): string {
-    if (this.mode === "smith" || this.mode === "polar") return "标尺和标点仅支持 XY 显示形式。";
+    if (this.isCircular) return t("标尺仅支持 XY 显示形式。", "Rulers are available on XY plots.");
     const { minFrequency, maxFrequency } = this.state.viewport;
     const frequency = this.pointer.inside
       ? this.frequencyAtX(this.pointer.x)
@@ -421,7 +444,7 @@ export class ChartView {
     this.state.showRulers = true;
     this.render();
     this.callbacks.onChange();
-    return `标尺 ${this.state.rulers.selectedRulerId} · ${formatFrequency(frequency)}`;
+    return `${t("标尺", "Ruler")} ${this.state.rulers.selectedRulerId} · ${formatFrequency(frequency)}`;
   }
 
   private frequencyAtX(localX: number): number {
@@ -452,7 +475,8 @@ export class ChartView {
   }
 
   private nearestLocation(maximumDistance = 72): MarkerLocation | null {
-    if (!this.pointer.inside || this.mode === "smith" || this.mode === "polar") return null;
+    if (!this.pointer.inside) return null;
+    if (this.isCircular) return this.nearestCircularLocation(this.visibleTraces(), maximumDistance);
     const frequency = this.frequencyAtX(this.pointer.x);
     let nearest: MarkerLocation | null = null;
     let distance = maximumDistance;
@@ -469,37 +493,52 @@ export class ChartView {
     return nearest;
   }
 
+  private nearestCircularLocation(traces: readonly Trace[], maximumDistance: number): MarkerLocation | null {
+    const { left, top, width } = this.geometry;
+    const radius = width / 2;
+    const target = { real: (this.pointer.x - left) / radius - 1, imag: 1 - (this.pointer.y - top) / radius };
+    let distance = maximumDistance / radius;
+    let nearest: MarkerLocation | null = null;
+    for (const trace of traces) {
+      const point = nearestComplexFrequency(trace, target, distance);
+      if (point && (!nearest || point.distance < distance)) {
+        distance = point.distance;
+        nearest = { frequency: point.frequency, traceId: trace.id, quantity: "complex" };
+      }
+    }
+    return nearest;
+  }
+
   handleMarkerKey(kind: MarkerKind): string {
-    if (this.mode === "smith" || this.mode === "polar") return "标尺和标点仅支持 XY 显示形式。";
-    if (!this.pointer.inside) return "请先将鼠标移到当前子图的绘图区。";
-    const frequency = this.frequencyAtX(this.pointer.x);
+    if (this.isCircular && kind !== "M") return t("史密斯圆和极坐标图使用 M 创建标点。", "Press M to add a marker on Smith and polar plots.");
+    if (!this.pointer.inside) return t("请先将鼠标移到当前子图的绘图区。", "Move the pointer into the current plot.");
     let location: MarkerLocation | null = null;
     if (kind === "D") {
       const reference = markerById(
         this.state.markers,
         this.state.markers.referenceMarkerId ?? this.state.markers.selectedMarkerId,
       );
-      if (!reference) return "请先按 M 创建标点，或选中一个已有标点，再按 D。";
+      if (!reference) return t("请先按 M 创建标点，或选中一个已有标点，再按 D。", "Create a marker with M or select an existing marker before pressing D.");
       if (!this.visibleTraces().some((trace) => trace.id === reference.traceId)
         || !this.xySeries().some((series) => series.quantity === reference.quantity)) {
-        return "参考标点所属曲线或显示量当前不可见。";
+        return t("参考标点所属曲线或显示量当前不可见。", "The reference marker's trace or measurement quantity is hidden.");
       }
-      location = { frequency, traceId: reference.traceId, quantity: reference.quantity };
+      location = { frequency: this.frequencyAtX(this.pointer.x), traceId: reference.traceId, quantity: reference.quantity };
     } else if (kind === "A" || kind === "B") {
       const existing = this.state.markers.markers.find((marker) => marker.kind === kind);
       if (kind === "B" && !this.state.markers.markers.some((marker) => marker.kind === "A")) {
-        return "请先按 A 创建起点，再按 B 创建配对终点。";
+        return t("请先按 A 创建起点，再按 B 创建配对终点。", "Press A to create the start marker before pressing B.");
       }
       if (existing) {
         if (!this.visibleTraces().some((trace) => trace.id === existing.traceId)
           || !this.xySeries().some((series) => series.quantity === existing.quantity)) {
-          return `${kind} 标点所属曲线或显示量当前不可见。`;
+          return t(`${kind} 标点所属曲线或显示量当前不可见。`, `The trace or measurement quantity for marker ${kind} is hidden.`);
         }
-        location = { frequency, traceId: existing.traceId, quantity: existing.quantity };
+        location = { frequency: this.frequencyAtX(this.pointer.x), traceId: existing.traceId, quantity: existing.quantity };
       }
     }
     if (!location) location = this.nearestLocation();
-    if (!location) return "请将鼠标靠近一条可见曲线，再创建标点。";
+    if (!location) return t("请将鼠标靠近一条可见曲线，再创建标点。", "Move the pointer near a visible trace and try again.");
     try {
       const next = applyMarkerKey(this.state.markers, kind, location);
       this.remember();
@@ -508,9 +547,9 @@ export class ChartView {
       this.render();
       this.callbacks.onChange();
       const marker = markerById(next, next.selectedMarkerId);
-      return marker ? `${marker.label} · ${formatFrequency(marker.frequency)}` : "标点已更新。";
+      return marker ? `${marker.label} · ${formatFrequency(marker.frequency)}` : t("标点已更新。", "Marker updated.");
     } catch (error) {
-      return error instanceof Error ? error.message : "无法创建标点。";
+      return error instanceof Error ? error.message : t("无法创建标点。", "Could not add the marker.");
     }
   }
 
@@ -540,7 +579,7 @@ export class ChartView {
     if (!this.state.valueLocked) {
       const visible = this.visibleTraces();
       if (visible.length > 0) {
-        const fitted = createViewport(visible, this.xyQuantity());
+        const fitted = createViewport(visible, this.xyQuantity(), this.mode === "xy-logdb");
         minDb = fitted.minDb;
         maxDb = fitted.maxDb;
       }
@@ -565,7 +604,9 @@ export class ChartView {
   setMode(mode: DisplayMode): void {
     if (mode === this.mode) return;
     this.remember();
+    const wasCircular = this.isCircular;
     this.mode = mode;
+    if (wasCircular !== this.isCircular) this.state.markers = selectMarker(this.state.markers, null);
     if (mode === "smith" || mode === "polar") {
       this.state.rulers = selectRuler(this.state.rulers, null);
       this.render();
@@ -573,6 +614,13 @@ export class ChartView {
       return;
     }
     const quantity = this.xyQuantity();
+    if (this.traces[0]?.points[0]?.frequency === 0 && (mode === "xy-logdb") !== (this.fitViewport.minFrequency > 0)) {
+      const fitted = createViewport(this.traces, quantity, mode === "xy-logdb");
+      this.fitViewport.minFrequency = this.state.viewport.minFrequency = fitted.minFrequency;
+      this.fitViewport.maxFrequency = this.state.viewport.maxFrequency = fitted.maxFrequency;
+      this.state.frequencyLocked = false;
+      this.resetVerticalRange();
+    }
     if (quantity !== this.lastXyQuantity) {
       this.state.valueLocked = false;
       this.resetVerticalRange(true);
@@ -598,10 +646,13 @@ export class ChartView {
 
   setAxisRange(axis: AxisKind, minimum: number, maximum: number): void {
     if (!Number.isFinite(minimum) || !Number.isFinite(maximum)) {
-      throw new Error("坐标范围必须是有限数值。");
+      throw new Error(t("坐标范围必须是有限数值。", "Axis limits must be finite numbers."));
     }
-    if (axis === "frequency" && (minimum <= 0 || maximum <= 0)) throw new Error("频率必须大于 0。");
-    if (minimum >= maximum) throw new Error("坐标最小值必须小于最大值。");
+    if (axis === "frequency" && (minimum < 0 || (this.mode === "xy-logdb" && minimum === 0))) {
+      throw new Error(this.mode === "xy-logdb" ? t("对数频率必须大于 0。", "Logarithmic frequencies must be positive.")
+        : t("频率不能小于 0。", "Frequencies must be non-negative."));
+    }
+    if (minimum >= maximum) throw new Error(t("坐标最小值必须小于最大值。", "The axis minimum must be below the maximum."));
     const minKey = axis === "frequency" ? "minFrequency" : "minDb";
     const maxKey = axis === "frequency" ? "maxFrequency" : "maxDb";
     const locked = axis === "frequency" ? this.state.frequencyLocked : this.state.valueLocked;
@@ -642,7 +693,7 @@ export class ChartView {
     this.assignedTraces.push(id);
     this.state.visibleTraces.add(id);
     if (wasEmpty) {
-      const fitted = createViewport(this.traces, this.xyQuantity());
+      const fitted = createViewport(this.traces, this.xyQuantity(), this.mode === "xy-logdb");
       this.fitViewport.minFrequency = fitted.minFrequency;
       this.fitViewport.maxFrequency = fitted.maxFrequency;
       if (!this.state.frequencyLocked) {
@@ -709,7 +760,7 @@ export class ChartView {
     if (this.state.valueLocked && !force) return;
     const visible = this.visibleTraces();
     if (visible.length === 0) return;
-    const fitted = createViewport(visible, this.xyQuantity());
+    const fitted = createViewport(visible, this.xyQuantity(), this.mode === "xy-logdb");
     this.fitViewport.minDb = fitted.minDb;
     this.fitViewport.maxDb = fitted.maxDb;
     this.state.viewport.minDb = fitted.minDb;
@@ -744,21 +795,35 @@ export class ChartView {
   }
 
   cursorText(): string {
+    if (this.isCircular) {
+      const marker = markerById(this.state.markers, this.state.markers.selectedMarkerId);
+      const details = marker && this.visibleMarkerTrace(marker) ? this.markerDetails(marker.id) : null;
+      return details
+        ? `${details.label} · ${details.traceLabel} · ${formatFrequency(details.frequency)} · ${details.valueLabel}`
+        : t("将鼠标靠近曲线，按 M 添加标点", "Move near a trace and press M to add a marker");
+    }
     const { minFrequency, maxFrequency } = this.state.viewport;
     const selected = rulerById(this.state.rulers, this.state.rulers.selectedRulerId);
     const ruler = selected ?? this.state.rulers.rulers[0];
-    if (!ruler) return "当前子图没有标尺";
+    if (!ruler) return t("当前子图没有标尺", "This plot has no rulers");
     const frequency = ruler.frequency;
-    const outside = frequency < minFrequency || frequency > maxFrequency ? " · 当前视图外" : "";
+    const outside = frequency < minFrequency || frequency > maxFrequency ? t(" · 当前视图外", " · Outside view") : "";
     const visible = this.visibleTraces();
-    if (visible.length === 0) return this.assignedTraces.length === 0 ? "当前子图未添加曲线" : "当前子图没有可见曲线";
+    if (visible.length === 0) return this.assignedTraces.length === 0 ? t("当前子图未添加曲线", "No traces added to this plot") : t("当前子图没有可见曲线", "No visible traces in this plot");
     const readings = visible.map((trace) => `${trace.label} ${this.reading(trace, frequency)}`);
-    return `标尺 ${ruler.id}  ${formatFrequency(frequency)}${outside}  ${readings.join("  ")}`;
+    return `${t("标尺", "Ruler")} ${ruler.id}  ${formatFrequency(frequency)}${outside}  ${readings.join("  ")}`;
   }
 
   /** 越界对象保留原始频率但不绘制；状态栏据此提示数量。 */
   get outOfRangeMeasurementCount(): number {
-    if (this.mode === "smith" || this.mode === "polar") return 0;
+    if (this.isCircular) {
+      return this.state.markers.markers.filter((marker) => {
+        const trace = this.visibleMarkerTrace(marker);
+        if (!trace) return false;
+        const point = complexAtFrequency(trace, marker.frequency);
+        return Math.hypot(point.real, point.imag) > 1 + 1e-12;
+      }).length;
+    }
     const { minFrequency, maxFrequency } = this.state.viewport;
     const outsideFrequency = (frequency: number): boolean => frequency < minFrequency || frequency > maxFrequency;
     let count = this.state.showRulers
@@ -766,7 +831,7 @@ export class ChartView {
       : 0;
     for (const marker of this.state.markers.markers) {
       const trace = this.visibleMarkerTrace(marker);
-      if (!trace) continue;
+      if (!trace || marker.quantity === "complex") continue;
       if (outsideFrequency(marker.frequency)) {
         count += 1;
         continue;
@@ -857,29 +922,38 @@ export class ChartView {
         parts.push(`<line x1="${axisX}" y1="${py}" x2="${axisX + 5}" y2="${py}" stroke="${colors.axis}"/>`);
         parts.push(`<text x="${axisX + 9}" y="${py + 4}" fill="${colors.muted}" font-size="11">${tick}°</text>`);
       }
-      parts.push(`<text transform="translate(${this.width - 10} ${margin.top + plotHeight / 2}) rotate(90)" text-anchor="middle" fill="${colors.muted}" font-size="11">相位（°）</text>`);
+      parts.push(`<text transform="translate(${this.width - 10} ${margin.top + plotHeight / 2}) rotate(90)" text-anchor="middle" fill="${colors.muted}" font-size="11">${t("相位（°）", "Phase (°)")}</text>`);
     }
 
     parts.push(`<rect x="${margin.left}" y="${margin.top}" width="${plotWidth}" height="${plotHeight}" fill="none" stroke="${colors.axis}" stroke-width="1"/>`);
-    parts.push(`<text data-axis-title="frequency" x="${margin.left + plotWidth / 2}" y="${this.height - 7}" text-anchor="middle" fill="${colors.muted}" font-size="11">频率</text>`);
-    const yLabel = (this.mode === "xy-db" || this.mode === "xy-logdb") ? "幅度（dB）" : this.mode === "xy-complex" ? "实部 / 虚部" : "幅值";
+    parts.push(`<text data-axis-title="frequency" x="${margin.left + plotWidth / 2}" y="${this.height - 7}" text-anchor="middle" fill="${colors.muted}" font-size="11">${t("频率", "Frequency")}</text>`);
+    const yLabel = (this.mode === "xy-db" || this.mode === "xy-logdb") ? t("幅度（dB）", "Magnitude (dB)") : this.mode === "xy-complex" ? t("实部 / 虚部", "Real / Imaginary") : t("幅值", "Magnitude");
     parts.push(`<text transform="translate(14 ${margin.top + plotHeight / 2}) rotate(-90)" text-anchor="middle" fill="${colors.muted}" font-size="11">${yLabel}</text>`);
     if (this.mode !== "xy-db" && !logLog) {
-      const hint = this.mode === "xy-complex" ? "实线：实部　虚线：虚部" : "实线：幅值　虚线：相位";
+      const hint = this.mode === "xy-complex" ? t("实线：实部　虚线：虚部", "Solid · Real    Dashed · Imaginary") : t("实线：幅值　虚线：相位", "Solid · Magnitude    Dashed · Phase");
       parts.push(`<text x="${margin.left}" y="${margin.top - 5}" text-anchor="start" fill="${colors.muted}" font-size="10">${hint}</text>`);
     }
 
     parts.push(`<g clip-path="url(#${this.clipId})">`);
-    for (const trace of this.visibleTraces()) {
+    const visibleTraces = this.visibleTraces();
+    for (const trace of visibleTraces) {
+      const samples = logLog && trace.points[0]?.frequency === 0 ? trace.points.slice(1) : trace.points;
+      if (samples.length === 0) continue;
       for (const item of this.xySeries()) {
-        const points = trace.points.map((point) => ({
+        const points = samples.map((point) => ({
           x: x(point.frequency),
           y: item.phaseAxis ? phaseY(quantityValue(point, item.quantity)) : y(quantityValue(point, item.quantity)),
         }));
         parts.push(`<path data-trace-path="${trace.id}" data-quantity="${item.quantity}" d="${pathFromPoints(points)}" fill="none" stroke="${colors.trace(trace.id)}" stroke-width="1.9" ${item.dashed ? 'stroke-dasharray="6 4"' : ""} stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`);
+        if (points.length === 1) {
+          parts.push(`<circle cx="${points[0].x}" cy="${points[0].y}" r="2.5" fill="${colors.trace(trace.id)}"/>`);
+        }
       }
     }
     parts.push("</g>");
+    if (logLog && visibleTraces.length > 0 && !visibleTraces[0].points.some((point) => point.frequency > 0)) {
+      parts.push(`<text x="${margin.left + plotWidth / 2}" y="${margin.top + plotHeight / 2}" text-anchor="middle" fill="${colors.text}" font-size="12">${t("0 Hz 仅在线性频率轴上显示", "0 Hz is shown on linear frequency axes")}</text>`);
+    }
     parts.push(this.renderMeasurements(colors));
 
     if (this.boxZoom) {
@@ -890,7 +964,9 @@ export class ChartView {
       parts.push(`<rect class="box-zoom-rect" data-box-zoom x="${left}" y="${top}" width="${Math.max(0, right - left)}" height="${Math.max(0, bottom - top)}" pointer-events="none"/>`);
     }
 
-    this.mount(parts, `${this.assignedTraces.join("、")} ${DISPLAY_MODE_LABELS[this.mode]}曲线，横轴为${logLog ? "对数" : "线性"}频率`);
+    const modeLabel = shellLabel(DISPLAY_MODE_LABELS[this.mode]);
+    this.mount(parts, t(`${this.assignedTraces.join("、")} ${modeLabel}曲线，横轴为${logLog ? "对数" : "线性"}频率`,
+      `${this.assignedTraces.join(", ")} ${modeLabel} traces with a ${logLog ? "logarithmic" : "linear"} frequency axis`));
   }
 
   private renderPolarLike(): void {
@@ -915,7 +991,9 @@ export class ChartView {
     const labelHalo = `paint-order="stroke" stroke="${colors.background}" stroke-width="3" stroke-linejoin="round"`;
 
     if (this.mode === "smith") {
-      parts.push(`<text x="12" y="14" fill="${colors.muted}" font-size="10">虚线圆：|Γ|　阻抗：z = r + jx（归一化）</text>`);
+      parts.push(`<text x="12" y="14" fill="${colors.muted}" font-size="10">${t(
+        "虚线圆：|Γ|　阻抗：z = r + jx（归一化）", "Dashed circles · |Γ|    Normalized impedance · z = r + jx",
+      )}</text>`);
       if (this.state.showGrid) {
         for (const reflection of [0.2, 0.4, 0.6, 0.8, 1]) {
           parts.push(`<circle data-reflection-circle="${reflection}" cx="${centerX}" cy="${centerY}" r="${radius * reflection}" fill="none" stroke="${colors.grid}" stroke-width="1" stroke-dasharray="3 3"/>`);
@@ -940,14 +1018,14 @@ export class ChartView {
             const labelX = centerX + real * (radius - 10);
             const labelY = centerY - imag * (radius - 10);
             const anchor = real < -0.35 ? "start" : real > 0.35 ? "end" : "middle";
-            parts.push(`<text data-reactance-label x="${labelX}" y="${labelY}" text-anchor="${anchor}" fill="${colors.muted}" font-size="9" ${labelHalo}>x=${signedReactance > 0 ? "+" : ""}${signedReactance}</text>`);
+            parts.push(`<text data-reactance-label x="${labelX}" y="${labelY}" text-anchor="${anchor}" fill="${colors.muted}" font-size="9" ${labelHalo}>${sign > 0 ? "+" : "−"}${reactance}j</text>`);
           }
         }
         parts.push("</g>");
       }
       parts.push(`<line x1="${centerX - radius}" y1="${centerY}" x2="${centerX + radius}" y2="${centerY}" stroke="${colors.axis}" stroke-width="1"/>`);
     } else {
-      parts.push(`<text x="12" y="14" fill="${colors.muted}" font-size="10">半径：|Γ|　角度：∠Γ</text>`);
+      parts.push(`<text x="12" y="14" fill="${colors.muted}" font-size="10">${t("半径：|Γ|　角度：∠Γ", "Radius · |Γ|    Angle · ∠Γ")}</text>`);
       if (this.state.showGrid) {
         for (const ring of [0.25, 0.5, 0.75, 1]) {
           parts.push(`<circle data-reflection-circle="${ring}" cx="${centerX}" cy="${centerY}" r="${radius * ring}" fill="none" stroke="${colors.grid}" stroke-width="1"/>`);
@@ -972,23 +1050,33 @@ export class ChartView {
     for (const trace of this.visibleTraces()) {
       const points = trace.points.map((point) => ({ x: x(point.real), y: y(point.imag) }));
       parts.push(`<path data-trace-path="${trace.id}" d="${pathFromPoints(points)}" fill="none" stroke="${colors.trace(trace.id)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`);
+      if (points.length === 1) {
+        parts.push(`<circle cx="${points[0].x}" cy="${points[0].y}" r="2.5" fill="${colors.trace(trace.id)}"/>`);
+      }
     }
     parts.push("</g>");
+    for (const marker of this.state.markers.markers) {
+      const trace = this.visibleMarkerTrace(marker);
+      if (!trace) continue;
+      const point = complexAtFrequency(trace, marker.frequency);
+      if (Math.hypot(point.real, point.imag) > 1 + 1e-12) continue;
+      parts.push(this.renderMarker(marker, trace, { x: x(point.real), y: y(point.imag) }, this.complexMarkerReading(point), colors));
+    }
 
-    const description = this.mode === "smith" ? "史密斯圆阻抗轨迹" : "复数极坐标轨迹";
-    this.mount(parts, `${this.assignedTraces.join("、")} ${description}`);
+    const description = this.mode === "smith" ? t("史密斯圆阻抗轨迹", "Smith chart impedance traces") : t("复数极坐标轨迹", "Complex polar traces");
+    this.mount(parts, `${this.assignedTraces.join(t("、", ", "))} ${description}`);
   }
 
   private mount(parts: string[], ariaLabel: string): void {
     const visible = this.visibleTraces();
     if (visible.length === 0) {
       const empty = this.assignedTraces.length === 0;
-      const title = empty ? "未添加曲线" : "所有曲线均已隐藏";
-      const hint = empty ? "单击标题栏右侧的 + 添加曲线" : "单击曲线标签可重新显示";
+      const title = empty ? t("未添加曲线", "No traces added") : t("所有曲线均已隐藏", "All traces are hidden");
+      const hint = empty ? t("单击标题栏右侧的 + 添加曲线", "Select + in the plot header to add a trace") : t("单击曲线标签可重新显示", "Select a trace in the legend to show it");
       parts.push(`<text data-empty-state x="${this.width / 2}" y="${this.height / 2 - 6}" text-anchor="middle" fill="${this.colors().text}" font-size="14">${title}</text>`);
       parts.push(`<text x="${this.width / 2}" y="${this.height / 2 + 18}" text-anchor="middle" fill="${this.colors().muted}" font-size="11">${hint}</text>`);
     }
-    const accessibleLabel = visible.length === 0 ? "空子图，未显示曲线" : ariaLabel;
+    const accessibleLabel = visible.length === 0 ? t("空子图，未显示曲线", "Empty plot with no visible traces") : ariaLabel;
     this.container.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="${this.width}" height="${this.height}" viewBox="0 0 ${this.width} ${this.height}" role="img" aria-label="${accessibleLabel}" font-family="Segoe UI, Microsoft YaHei UI, PingFang SC, sans-serif">${parts.join("")}</svg>`;
   }
 
@@ -1001,8 +1089,13 @@ export class ChartView {
   }
 
   private visibleMarkerTrace(marker: ChartMarker): Trace | undefined {
-    if (!this.xySeries().some((series) => series.quantity === marker.quantity)) return undefined;
+    if (this.isCircular ? marker.quantity !== "complex"
+      : !this.xySeries().some((series) => series.quantity === marker.quantity)) return undefined;
     return this.visibleTraces().find((trace) => trace.id === marker.traceId);
+  }
+
+  private complexMarkerReading(point: ComplexValue): string {
+    return `Re ${point.real.toFixed(3)} · Im ${point.imag.toFixed(3)}`;
   }
 
   private deltaLabel(value: number, quantity: TraceQuantity): string {
@@ -1033,7 +1126,7 @@ export class ChartView {
         const frequency = ruler.frequency;
         const rulerX = this.xForFrequency(frequency);
         const selected = this.state.rulers.selectedRulerId === ruler.id;
-        parts.push(`<g data-vertical-line data-ruler-id="${ruler.id}" data-frequency="${frequency}" data-selected="${selected}" tabindex="0" role="button" aria-label="标尺 ${ruler.id} ${formatFrequency(frequency)}">
+        parts.push(`<g data-vertical-line data-ruler-id="${ruler.id}" data-frequency="${frequency}" data-selected="${selected}" tabindex="0" role="button" aria-label="${t("标尺", "Ruler")} ${ruler.id} ${formatFrequency(frequency)}">
           <line class="vertical-hit" x1="${rulerX}" y1="${this.geometry.top}" x2="${rulerX}" y2="${this.geometry.bottom}" stroke="transparent" stroke-width="16"/>
           <line class="vertical-stroke" x1="${rulerX}" y1="${this.geometry.top}" x2="${rulerX}" y2="${this.geometry.bottom}" stroke="${selected ? colors.text : colors.muted}" stroke-width="1.2" stroke-dasharray="4 4"/>
           <rect class="vertical-handle" x="${rulerX - 5}" y="${this.geometry.top - 4}" width="10" height="8" rx="2" fill="${selected ? colors.text : colors.muted}"/>
@@ -1072,7 +1165,7 @@ export class ChartView {
 
     for (const marker of this.state.markers.markers) {
       const trace = this.visibleMarkerTrace(marker);
-      if (!trace || !frequencyVisible(marker.frequency)) continue;
+      if (!trace || marker.quantity === "complex" || !frequencyVisible(marker.frequency)) continue;
       const point = this.pointFor(trace, marker.frequency, marker.quantity);
       if (!pointVisible(point)) continue;
       const reference = markerById(this.state.markers, marker.pairId);
@@ -1090,21 +1183,28 @@ export class ChartView {
           </g>`);
         }
       }
-      const selected = this.state.markers.selectedMarkerId === marker.id;
-      const anchor = point.x > this.geometry.right - 150 ? "end" : "start";
-      const labelX = point.x + (anchor === "end" ? -10 : 10);
-      const labelY = point.y < this.geometry.top + 48 ? point.y + 18 : point.y - 42;
-      parts.push(`<g data-marker-id="${marker.id}" data-frequency="${marker.frequency}" data-pair-id="${marker.pairId ?? ""}" data-selected="${selected}" class="chart-marker" tabindex="0" role="button" aria-label="标点 ${marker.label} ${trace.label} ${formatFrequency(marker.frequency)}">
+      parts.push(this.renderMarker(marker, trace, point, this.formatQuantity(point.value, marker.quantity), colors));
+    }
+    return parts.join("");
+  }
+
+  private renderMarker(
+    marker: ChartMarker, trace: Trace, point: { x: number; y: number }, value: string, colors: ChartColors,
+  ): string {
+    const halo = `class="measurement-text" paint-order="stroke" stroke="${colors.background}" stroke-width="4" stroke-linejoin="round"`;
+    const selected = this.state.markers.selectedMarkerId === marker.id;
+    const anchor = point.x > (this.isCircular ? this.width / 2 : this.geometry.right - 150) ? "end" : "start";
+    const labelX = point.x + (anchor === "end" ? -10 : 10);
+    const labelY = point.y < this.geometry.top + 48 ? point.y + 18 : point.y - 42;
+    return `<g data-marker-id="${marker.id}" data-frequency="${marker.frequency}" data-pair-id="${marker.pairId ?? ""}" data-selected="${selected}" class="chart-marker" tabindex="0" role="button" aria-label="${t("标点", "Marker")} ${marker.label} ${trace.label} ${formatFrequency(marker.frequency)} ${value}">
         <circle class="marker-hit" cx="${point.x}" cy="${point.y}" r="14" fill="transparent"/>
         <circle class="marker-point" cx="${point.x}" cy="${point.y}" r="${selected ? 5 : 4}" fill="${colors.background}" stroke="${colors.trace(trace.id)}" stroke-width="${selected ? 2.5 : 2}"/>
         <g class="marker-label" pointer-events="none">
           <text x="${labelX}" y="${labelY}" text-anchor="${anchor}" fill="${colors.trace(trace.id)}" font-size="11" font-weight="700" ${halo}>${marker.label} · ${trace.label}</text>
           <text x="${labelX}" y="${labelY + 14}" text-anchor="${anchor}" fill="${colors.text}" font-size="10" ${halo}>${formatFrequency(marker.frequency)}</text>
-          <text data-marker-value x="${labelX}" y="${labelY + 28}" text-anchor="${anchor}" fill="${colors.text}" font-size="10" ${halo}>${this.formatQuantity(point.value, marker.quantity)}</text>
+          <text data-marker-value x="${labelX}" y="${labelY + 28}" text-anchor="${anchor}" fill="${colors.text}" font-size="10" ${halo}>${value}</text>
         </g>
-      </g>`);
-    }
-    return parts.join("");
+      </g>`;
   }
 
   private colors(): ChartColors {
@@ -1213,12 +1313,17 @@ export class ChartView {
     const drag = this.measurementDrag;
     if (!drag) return;
     this.updatePointer(event);
-    if (!drag.moved && Math.abs(this.pointer.x - drag.startX) < 4) return;
-    const frequency = this.frequencyAtX(this.pointer.x);
+    const distance = this.isCircular
+      ? Math.hypot(this.pointer.x - drag.startX, this.pointer.y - drag.startY)
+      : Math.abs(this.pointer.x - drag.startX);
+    if (!drag.moved && distance < 4) return;
+    const marker = markerById(this.state.markers, drag.markerId ?? null);
+    const trace = marker?.quantity === "complex" ? this.visibleMarkerTrace(marker) : undefined;
+    const frequency = trace ? this.nearestCircularLocation([trace], 72)?.frequency : this.frequencyAtX(this.pointer.x);
     const current = drag.kind === "ruler"
       ? rulerById(this.state.rulers, drag.rulerId ?? null)?.frequency
-      : markerById(this.state.markers, drag.markerId ?? null)?.frequency;
-    if (current === undefined || current === frequency) return;
+      : marker?.frequency;
+    if (frequency === undefined || current === undefined || current === frequency) return;
     if (!drag.moved) {
       this.remember();
       drag.moved = true;
@@ -1264,7 +1369,7 @@ export class ChartView {
       if (event.button === 2) {
         this.callbacks.onEditMarker(marker.id);
       } else {
-        this.measurementDrag = { pointerId: event.pointerId, kind: "marker", markerId: marker.id, startX: this.pointer.x, moved: false };
+        this.measurementDrag = { pointerId: event.pointerId, kind: "marker", markerId: marker.id, startX: this.pointer.x, startY: this.pointer.y, moved: false };
         this.container.classList.add("is-measurement-dragging");
         this.container.setPointerCapture(event.pointerId);
       }
@@ -1283,7 +1388,7 @@ export class ChartView {
       } else {
         this.render();
         this.callbacks.onChange();
-        this.measurementDrag = { pointerId: event.pointerId, kind: "ruler", rulerId: ruler.id, startX: this.pointer.x, moved: false };
+        this.measurementDrag = { pointerId: event.pointerId, kind: "ruler", rulerId: ruler.id, startX: this.pointer.x, startY: this.pointer.y, moved: false };
         this.container.classList.add("is-measurement-dragging");
         this.container.setPointerCapture(event.pointerId);
       }

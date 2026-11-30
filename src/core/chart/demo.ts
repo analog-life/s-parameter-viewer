@@ -33,16 +33,17 @@ function demoPoints(id: TraceId): TracePoint[] {
 
 /** 无损互易双端口网络的解析示例，仅用于界面预览，不来自用户文件。 */
 export function createDemoTraces(): Trace[] {
-  const metadata: Array<[TraceId, string]> = [
-    ["S11", "输入反射系数"],
-    ["S12", "反向传输系数"],
-    ["S21", "正向传输系数"],
-    ["S22", "输出反射系数"],
+  const metadata: Array<[TraceId, string, string]> = [
+    ["S11", "输入反射系数", "Input reflection coefficient"],
+    ["S12", "反向传输系数", "Reverse transmission coefficient"],
+    ["S21", "正向传输系数", "Forward transmission coefficient"],
+    ["S22", "输出反射系数", "Output reflection coefficient"],
   ];
-  return metadata.map(([id, description]) => ({
+  return metadata.map(([id, description, descriptionEn]) => ({
     id,
     label: id,
     description,
+    descriptionEn,
     points: demoPoints(id),
   }));
 }

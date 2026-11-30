@@ -22,6 +22,18 @@ function fixture(name: string): string {
   return fixtures[name];
 }
 
+function twoPortVersion2(
+  data: string,
+  { version = "2.0", order = "12_21", headers = "", count = 1 } = {},
+): string {
+  return `[Version] ${version}\n# GHz S RI R 50\n[Number of Ports] 2\n[Two-Port Data Order] ${order}
+[Number of Frequencies] ${count}
+${headers}
+[Network Data]
+${data}
+[End]`;
+}
+
 describe("parseTouchstone", () => {
   it("按 Touchstone 两端口顺序解析 MA 数据", () => {
     const data = parseTouchstone("two-port.s2p", fixture("two-port.s2p"));
@@ -72,10 +84,74 @@ describe("parseTouchstone", () => {
     expect(data.traces[0].points[0]).toEqual({ frequency: 1e9, real: 2, imag: 0 });
   });
 
-  it("拒绝超过 16 端口、通用扩展名与 Touchstone 2.0", () => {
+  it("拒绝超过 16 端口、空文件与不完整的 Touchstone 2.x 文件", () => {
     expect(() => parseTouchstone("too-many.s17p", fixture("too-many.s17p"))).toThrow(/最多支持 16 端口/);
-    expect(() => parseTouchstone("network.snp", "# GHz S MA R 50\n")).toThrow(/无法确定端口数/);
-    expect(() => parseTouchstone("network.s2p", "[Version] 2.0\n")).toThrow(/仅支持 Touchstone 1\.x/);
+    expect(() => parseTouchstone("network.snp", "# GHz S MA R 50\n")).toThrow(/没有 S 参数频点/);
+    expect(() => parseTouchstone("network.ts", "[Version] 2.0\n")).toThrow(/选项行/);
+  });
+
+  it.each([".snp", ".TS"])("从 %s 的旧版完整矩阵识别端口数", (extension) => {
+    for (const name of ["two-port.s2p", "three-port.s3p", "four-port.s4p", "sixteen-port.s16p"]) {
+      expect(parseTouchstone(`network${extension}`, fixture(name))).toEqual(parseTouchstone(name, fixture(name)));
+    }
+    const single = parseTouchstone(`network${extension}`, "# Hz S RI\n0 1 0\n");
+    expect(single.traces[0].points).toEqual([{ frequency: 0, real: 1, imag: 0 }]);
+  });
+
+  it("拒绝通用文件中的超限端口、非 S 参数和不完整矩阵", () => {
+    expect(() => parseTouchstone("too-many.snp", `# GHz S RI\n1\n${("0 0 ".repeat(17) + "\n").repeat(17)}`))
+      .toThrow(/17 端口.*最多支持 16 端口/);
+    expect(() => parseTouchstone("other.ts", "# GHz Z RI\n1 50 0\n")).toThrow(/Z 参数.*仅支持 S 参数/);
+    expect(() => parseTouchstone("random.ts", "const example = 1")).toThrow(/第 1 行.*无法识别数据/);
+    expect(() => parseTouchstone("malformed.snp", "# GHz S RI\n1 0 0 0 0")).toThrow(/无法确定端口数/);
+    expect(() => parseTouchstone("malformed.snp", "# GHz S RI\n1 1 0 2 0 3 0 4 0\n2 5 0\n3 6 0\n4 2 0"))
+      .toThrow(/矩阵大小不一致/);
+    expect(() => parseTouchstone("too-many.ts", `[Version] 2.1\n# GHz S RI
+[Number of Ports] 17
+[Number of Frequencies] 1
+[Network Data]
+1 ${"0 0 ".repeat(17 ** 2)}
+[End]`)).toThrow(/17 端口.*最多支持 16 端口/);
+  });
+
+  it.each([
+    { extension: ".ts", version: "2.0", order: "12_21", offDiagonal: [2, 3] },
+    { extension: ".snp", version: "2.1", order: "21_12", offDiagonal: [3, 2] },
+  ])("按 Touchstone $version 描述的两端口顺序读取 $extension", ({ extension, version, order, offDiagonal }) => {
+    const data = parseTouchstone(`network${extension}`, twoPortVersion2("1 1 0 2\n0 3 0 4 0", {
+      version, order, headers: "[Reference]\n50\n75",
+    }));
+    expect(data.referenceResistances).toEqual([50, 75]);
+    expect(data.traces.map((trace) => trace.points[0].real)).toEqual([1, ...offDiagonal, 4]);
+  });
+
+  it.each(["Upper", "Lower"])("补齐 Touchstone 2.1 的 %s 三角矩阵和混合模端口", (matrix) => {
+    const data = parseTouchstone("mixed.ts", twoPortVersion2("1 1 0 2 0.25 4 0", {
+      version: "2.1", headers: `[Matrix Format] ${matrix}\n[Mixed-Mode Order] D1,2 C1,2`,
+    }));
+    expect(data.mixedModePorts).toEqual(["D1,2", "C1,2"]);
+    expect(data.traces[2].label).toBe("S(C1,2←D1,2)");
+    expect(data.traces[1].points).toEqual([{ frequency: 1e9, real: 2, imag: 0.25 }]);
+    expect(data.traces[2].points).toEqual(data.traces[1].points);
+  });
+
+  it("独立识别旧版和新版两端口噪声段", () => {
+    const network = "1 1 0 2 0 3 0 4 0\n2 1 0 2 0 3 0 4 0";
+    const noise = "1 0.7 0.64 69 0.38";
+    const legacy = parseTouchstone("noise.snp", `# GHz S RI\n${network}\n${noise}`);
+    const modern = parseTouchstone("noise.ts", twoPortVersion2(`${network}\n[Noise Data]\n${noise}`, {
+      count: 2, order: "21_12", headers: "[Number of Noise Frequencies] 1",
+    }));
+    expect(legacy.pointCount).toBe(2);
+    expect(modern.traces).toEqual(legacy.traces);
+  });
+
+  it("拒绝 Touchstone 2.x 中错误的端口数、频点数、数据顺序和参考阻抗", () => {
+    const network = "1 1 0 2 0 3 0 4 0";
+    expect(() => parseTouchstone("wrong.s3p", twoPortVersion2(network))).toThrow(/标明 3 端口/);
+    expect(() => parseTouchstone("wrong.ts", twoPortVersion2(network, { count: 2 }))).toThrow(/实际有 1 个/);
+    expect(() => parseTouchstone("wrong.ts", twoPortVersion2(network, { order: "invalid" }))).toThrow(/21_12 或 12_21/);
+    expect(() => parseTouchstone("wrong.ts", twoPortVersion2(network, { headers: "[Reference] 50" }))).toThrow(/需要 2 个正数/);
   });
 
   it("拒绝非法数字、不完整记录和非递增频率", () => {

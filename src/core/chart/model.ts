@@ -17,6 +17,7 @@ export interface Trace {
   id: TraceId;
   label: string;
   description: string;
+  descriptionEn?: string;
   points: TracePoint[];
 }
 
@@ -40,6 +41,7 @@ export type XYQuantity = "db" | "complex" | "magnitude";
 export function createViewport(
   traces: readonly Trace[],
   quantity: XYQuantity = "db",
+  positiveFrequenciesOnly = false,
 ): ChartViewport {
   let minFrequency = Infinity;
   let maxFrequency = -Infinity;
@@ -47,6 +49,7 @@ export function createViewport(
   let maxValue = -Infinity;
   for (const trace of traces) {
     for (const point of trace.points) {
+      if (positiveFrequenciesOnly && point.frequency === 0) continue;
       minFrequency = Math.min(minFrequency, point.frequency);
       maxFrequency = Math.max(maxFrequency, point.frequency);
       const magnitude = Math.hypot(point.real, point.imag);
@@ -62,7 +65,7 @@ export function createViewport(
   if (!Number.isFinite(minFrequency) || !Number.isFinite(minValue)) return { ...DEFAULT_VIEWPORT };
   if (minFrequency === maxFrequency) {
     minFrequency /= Math.sqrt(10);
-    maxFrequency *= Math.sqrt(10);
+    maxFrequency = maxFrequency === 0 ? 1 : maxFrequency * Math.sqrt(10);
   }
   const span = maxValue - minValue;
   const padding = quantity === "db"
@@ -141,7 +144,7 @@ export function zoomViewport(
       factor,
       bounds.minFrequency,
       bounds.maxFrequency,
-      Number.MIN_VALUE,
+      0,
     );
   const [minDb, maxDb] = zoomLinearRange(
     viewport.minDb,
@@ -188,6 +191,13 @@ export function quantityValue(point: ComplexValue, quantity: TraceQuantity): num
   }
 }
 
+function interpolateFrequency(left: number, right: number, position: number): number {
+  if (position === 0) return left;
+  if (position === 1) return right;
+  if (left === 0) return right * position;
+  return Math.exp(Math.log(left) * (1 - position) + Math.log(right) * position);
+}
+
 export function complexAtFrequency(trace: Trace, frequency: number): ComplexValue {
   const points = trace.points;
   if (points.length === 0) return { real: Number.NaN, imag: Number.NaN };
@@ -205,9 +215,9 @@ export function complexAtFrequency(trace: Trace, frequency: number): ComplexValu
 
   const left = points[low];
   const right = points[high];
-  const ratio =
-    (Math.log10(frequency) - Math.log10(left.frequency)) /
-    (Math.log10(right.frequency) - Math.log10(left.frequency));
+  const ratio = left.frequency === 0 ? frequency / right.frequency
+    : (Math.log10(frequency) - Math.log10(left.frequency)) /
+      (Math.log10(right.frequency) - Math.log10(left.frequency));
   return {
     real: left.real + (right.real - left.real) * ratio,
     imag: left.imag + (right.imag - left.imag) * ratio,
@@ -220,6 +230,44 @@ export function valueAtFrequency(
   quantity: TraceQuantity = "db",
 ): number {
   return quantityValue(complexAtFrequency(trace, frequency), quantity);
+}
+
+/** Project onto the part of the complex trace visible inside the unit circle. */
+export function nearestComplexFrequency(
+  trace: Trace,
+  target: ComplexValue,
+  maximumDistance: number,
+): { frequency: number; distance: number } | null {
+  let nearest: { frequency: number; distance: number } | null = null;
+  for (let index = 0; index < trace.points.length; index++) {
+    const start = trace.points[index];
+    const end = trace.points[index + 1] ?? start;
+    const realDelta = end.real - start.real;
+    const imagDelta = end.imag - start.imag;
+    const lengthSquared = realDelta ** 2 + imagDelta ** 2;
+    if (!Number.isFinite(lengthSquared)) continue;
+    let position = 0;
+    if (lengthSquared > 0) {
+      const originProjection = -(start.real * realDelta + start.imag * imagDelta) / lengthSquared;
+      const distanceFromOrigin = (start.real * imagDelta - start.imag * realDelta) / Math.sqrt(lengthSquared);
+      const halfChord = Math.sqrt((1 - distanceFromOrigin ** 2) / lengthSquared);
+      const minimum = Math.max(0, originProjection - halfChord);
+      const maximum = Math.min(1, originProjection + halfChord);
+      if (!Number.isFinite(minimum) || minimum > maximum) continue;
+      const projection = ((target.real - start.real) * realDelta + (target.imag - start.imag) * imagDelta) / lengthSquared;
+      position = Math.max(minimum, Math.min(maximum, projection));
+    } else if (Math.hypot(start.real, start.imag) > 1) {
+      continue;
+    }
+    const distance = Math.hypot(
+      start.real + position * realDelta - target.real,
+      start.imag + position * imagDelta - target.imag,
+    );
+    if (distance > maximumDistance || (nearest && distance >= nearest.distance)) continue;
+    const frequency = interpolateFrequency(start.frequency, end.frequency, position);
+    nearest = { frequency, distance };
+  }
+  return nearest;
 }
 
 export interface ValueSearchResult {
@@ -261,12 +309,8 @@ export function nearestFrequencyForValue(
     const right = samples[index + 1];
     // 细分可发现两个原始采样点之间先升后降等产生的额外交点。
     for (let subdivision = 0; subdivision < 8; subdivision += 1) {
-      const a = subdivision === 0
-        ? left
-        : 10 ** (Math.log10(left) + (Math.log10(right / left) * subdivision) / 8);
-      const b = subdivision === 7
-        ? right
-        : 10 ** (Math.log10(left) + (Math.log10(right / left) * (subdivision + 1)) / 8);
+      const a = interpolateFrequency(left, right, subdivision / 8);
+      const b = interpolateFrequency(left, right, (subdivision + 1) / 8);
       const fa = valueAtFrequency(trace, a, quantity) - target;
       const fb = valueAtFrequency(trace, b, quantity) - target;
       if (Math.abs(fa) <= tolerance) addCandidate(a);
@@ -275,7 +319,7 @@ export function nearestFrequencyForValue(
       let high = b;
       let lowValue = fa;
       for (let iteration = 0; iteration < 48; iteration += 1) {
-        const middle = Math.sqrt(low * high);
+        const middle = interpolateFrequency(low, high, 0.5);
         const middleValue = valueAtFrequency(trace, middle, quantity) - target;
         if (Math.sign(middleValue) === Math.sign(lowValue)) {
           low = middle;
@@ -284,7 +328,7 @@ export function nearestFrequencyForValue(
           high = middle;
         }
       }
-      addCandidate(Math.sqrt(low * high));
+      addCandidate(interpolateFrequency(low, high, 0.5));
     }
   }
   addCandidate(minimum);

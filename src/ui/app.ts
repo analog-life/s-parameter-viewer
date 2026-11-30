@@ -8,6 +8,7 @@ import {
   Download,
   FolderOpen,
   Grid2X2,
+  Languages,
   ListChecks,
   Lock,
   Maximize,
@@ -24,7 +25,7 @@ import {
 } from "lucide";
 import { createDemoTraces } from "../core/chart/demo";
 import { parseEngineeringValue } from "../core/chart/engineering";
-import { formatFrequency, type TraceId } from "../core/chart/model";
+import { formatFrequency, type Trace, type TraceId } from "../core/chart/model";
 import type { MarkerKind } from "../core/chart/markers";
 import { traceColor } from "../core/chart/palette";
 import {
@@ -41,8 +42,10 @@ import {
   type MixedModeData,
   type SingleEndedData,
 } from "../core/mixed-mode";
-import { parseTouchstone } from "../core/touchstone/parser";
+import { parseTouchstone, type TouchstoneData } from "../core/touchstone/parser";
+import { currentLanguage, LANGUAGE_STORAGE_KEY, setLanguage, t, type Language } from "../i18n";
 import { ChartView, type AxisBound, type AxisKind } from "./chart";
+import { bindShellLanguage, shellLabel } from "./shell-language";
 import {
   defaultMixedModeConfig,
   defaultMixedModePlots,
@@ -67,6 +70,7 @@ const icons = {
   Download,
   FolderOpen,
   Grid2X2,
+  Languages,
   ListChecks,
   Lock,
   Maximize,
@@ -191,6 +195,7 @@ const shell = `
           <select id="parameter-mode" aria-label="S 参数模式">
             <option value="single-ended">单端</option>
             <option value="mixed-mode">混合模</option>
+            <option value="file-mixed-mode" hidden>文件混合模</option>
           </select>
           <i class="select-chevron" data-lucide="chevron-down" aria-hidden="true"></i>
         </label>
@@ -219,12 +224,17 @@ const shell = `
         ${toolButton("toggle-legend", "list-checks", "显示或隐藏图例（L）", true)}
       </div>
       <div class="toolbar-spacer"></div>
-      <span id="data-mode" class="data-mode">界面预览 · 示例数据</span>
-      <button id="theme-toggle" class="tool-button theme-toggle" type="button" data-action="theme" aria-label="切换深色模式" title="切换浅色／深色（T）">
-        <i data-lucide="sun" class="icon-sun" aria-hidden="true"></i>
-        <i data-lucide="moon" class="icon-moon" aria-hidden="true"></i>
-      </button>
-      ${toolButton("shortcuts", "circle-help", "键盘快捷键")}
+      <span id="data-mode" class="data-mode"></span>
+      <div class="tool-group preferences-tools">
+        <button id="language-toggle" class="tool-button" type="button" data-action="language">
+          <i data-lucide="languages" aria-hidden="true"></i>
+        </button>
+        <button id="theme-toggle" class="tool-button theme-toggle" type="button" data-action="theme" aria-label="切换深色模式" title="切换浅色／深色（T）">
+          <i data-lucide="sun" class="icon-sun" aria-hidden="true"></i>
+          <i data-lucide="moon" class="icon-moon" aria-hidden="true"></i>
+        </button>
+        ${toolButton("shortcuts", "circle-help", "键盘快捷键")}
+      </div>
     </div>
 
     <main class="workspace">
@@ -235,7 +245,7 @@ const shell = `
               <h1 id="plot-title">S 参数</h1>
               <span id="active-plot-label" class="parameter-tag">子图 1 · XY · dB</span>
             </div>
-            <p><span class="demo-dot" aria-hidden="true"></span><span id="dataset-description">演示网络 · 2 端口 · 50 Ω</span></p>
+            <p><span class="demo-dot" aria-hidden="true"></span><span id="dataset-description"></span></p>
             <p id="port-mapping" class="port-mapping" hidden></p>
           </div>
           <p class="selection-hint">单击子图将其选中，再切换显示形式</p>
@@ -245,10 +255,10 @@ const shell = `
     </main>
 
     <footer class="status-bar">
-      <span class="status-ready"><span aria-hidden="true"></span><span id="status-message">就绪</span></span>
+      <span class="status-ready"><span aria-hidden="true"></span><span id="status-message"></span></span>
       <span id="cursor-status" class="cursor-status"></span>
       <span id="range-label" class="range-label"></span>
-      <span id="point-count" class="point-count">241 频点</span>
+      <span id="point-count" class="point-count"></span>
     </footer>
   </div>
 
@@ -261,12 +271,17 @@ const shell = `
         <button class="dialog-close" value="close" aria-label="关闭首选项"><i data-lucide="x" aria-hidden="true"></i></button>
       </div>
       <fieldset class="theme-options">
+        <legend>语言</legend>
+        <label><input type="radio" name="language" value="zh-CN" checked /><span lang="zh-CN">简体中文</span></label>
+        <label><input type="radio" name="language" value="en" /><span lang="en">English</span></label>
+      </fieldset>
+      <fieldset class="theme-options">
         <legend>外观</legend>
         <label><input type="radio" name="theme" value="system" checked /><span>跟随系统<small>自动匹配设备的浅色或深色外观</small></span></label>
         <label><input type="radio" name="theme" value="light" /><span>浅色<small>明亮的工作区与高对比度曲线</small></span></label>
         <label><input type="radio" name="theme" value="dark" /><span>深色<small>适合长时间查看测量数据</small></span></label>
       </fieldset>
-      <p class="dialog-note">主题偏好仅保存在当前浏览器中，不会上传。</p>
+      <p class="dialog-note">语言和主题偏好仅保存在当前浏览器中。</p>
       <div class="dialog-actions"><button class="primary-button" value="close">完成</button></div>
     </form>
   </dialog>
@@ -345,7 +360,7 @@ const shell = `
         <input id="marker-value" name="marker-value" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" />
       </label>
       <p id="marker-reading" class="dialog-note marker-reading"></p>
-      <p id="marker-input-note" class="dialog-note">频率和值支持 u、m、k、M、G 工程前缀。修改值时自动定位到最近的曲线等值点；无交点时移动到左端。</p>
+      <p id="marker-input-note" class="dialog-note"></p>
       <p id="marker-error" class="form-error" role="alert" hidden></p>
       <div class="dialog-actions marker-actions"><button type="button" class="danger-button" data-action="delete-marker">删除标点</button><span></span><button type="button" data-action="close-marker">取消</button><button class="primary-button" type="submit">应用</button></div>
     </form>
@@ -355,12 +370,18 @@ const shell = `
 `;
 
 export function renderApp(root: HTMLElement): void {
+  const externallyManagedTheme = document.documentElement.dataset.themeManager === "external";
   root.innerHTML = shell;
+  const translateShell = bindShellLanguage(root);
+  if (externallyManagedTheme) {
+    // 宿主题脚本直接监听工具栏按钮，避免与应用内委托事件重复切换。
+    root.querySelector<HTMLButtonElement>("#theme-toggle")?.removeAttribute("data-action");
+  }
   createIcons({ icons, attrs: { "stroke-width": 1.7, "aria-hidden": "true" } });
 
   function requiredElement<T extends Element>(selector: string): T {
     const element = root.querySelector<T>(selector);
-    if (!element) throw new Error(`应用界面缺少 ${selector} 节点。`);
+    if (!element) throw new Error(t(`应用界面缺少 ${selector} 节点。`, `Missing application element ${selector}.`));
     return element;
   }
 
@@ -390,12 +411,15 @@ export function renderApp(root: HTMLElement): void {
   const markerValueInput = requiredElement<HTMLInputElement>("#marker-value");
   const markerError = requiredElement<HTMLElement>("#marker-error");
   const demoTraces = createDemoTraces();
-  let sourceData: SingleEndedData = { portCount: 2, referenceResistance: 50, traces: demoTraces };
+  let sourceData: SingleEndedData & Pick<TouchstoneData, "mixedModePorts"> = {
+    portCount: 2, referenceResistance: 50, traces: demoTraces,
+  };
   let mixedModeConfig = defaultMixedModeConfig(sourceData.portCount);
   let mixedModeData: MixedModeData | null = null;
   let pairingDraft: MixedModeConfig = { ports: [] };
   let parameterMode: ParameterMode = "single-ended";
-  let currentFileName = "演示网络";
+  let currentFileName: string | null = null;
+  let fileReadId = 0;
   let currentPointCount = demoTraces[0].points.length;
   let traces = demoTraces;
   let traceMetadata = new Map(traces.map((trace) => [trace.id, trace]));
@@ -409,6 +433,7 @@ export function renderApp(root: HTMLElement): void {
   let showLegend = true;
   let openMenu: string | null = null;
   let toastTimer = 0;
+  let statusMessage = () => t("就绪", "Ready");
   const media = window.matchMedia("(prefers-color-scheme: dark)");
 
   function activeChart(): ChartView | undefined {
@@ -426,17 +451,54 @@ export function renderApp(root: HTMLElement): void {
     }, 3600);
   }
 
+  function setStatus(message: () => string): void {
+    statusMessage = message;
+    requiredElement<HTMLElement>("#status-message").textContent = statusMessage();
+  }
+
+  function applyLanguage(language: Language): void {
+    setLanguage(language);
+    document.documentElement.lang = language;
+    document.title = t("S 参数文件阅读器", "S-Parameter File Viewer") + (externallyManagedTheme ? " · Analog Tools" : "");
+    translateShell();
+    const languageToggle = requiredElement<HTMLButtonElement>("#language-toggle");
+    const label = t("切换到英文", "Switch to Chinese");
+    languageToggle.setAttribute("aria-label", label);
+    languageToggle.title = label;
+    root.querySelectorAll<HTMLInputElement>('input[name="language"]').forEach((input) => {
+      input.checked = input.value === language;
+    });
+    requiredElement<HTMLElement>("#toast").hidden = true;
+    requiredElement<HTMLElement>("#status-message").textContent = statusMessage();
+    syncDatasetLabels();
+    charts.forEach((chart, index) => {
+      rebuildLegend(index);
+      chart.render();
+    });
+    syncChartUi();
+    applyTheme(false);
+  }
+
+  function changeLanguage(language: Language): void {
+    try {
+      localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
+    } catch {
+      // The current workspace can still switch languages when storage is unavailable.
+    }
+    applyLanguage(language);
+  }
+
   function themeMode(): ThemeMode {
     const value = document.documentElement.dataset.theme;
     return value === "light" || value === "dark" ? value : "system";
   }
 
-  function applyTheme(): void {
+  function applyTheme(updateDocumentTheme = true): void {
     const dark = themeMode() === "dark" || (themeMode() === "system" && media.matches);
-    document.documentElement.dataset.effectiveTheme = dark ? "dark" : "light";
+    if (updateDocumentTheme) document.documentElement.dataset.effectiveTheme = dark ? "dark" : "light";
     const toggle = root.querySelector<HTMLButtonElement>("#theme-toggle");
     toggle?.setAttribute("aria-pressed", String(dark));
-    toggle?.setAttribute("aria-label", dark ? "切换到浅色模式" : "切换到深色模式");
+    toggle?.setAttribute("aria-label", dark ? t("切换到浅色模式", "Switch to light mode") : t("切换到深色模式", "Switch to dark mode"));
     root.querySelectorAll<HTMLInputElement>('input[name="theme"]').forEach((input) => {
       input.checked = input.value === themeMode();
     });
@@ -514,14 +576,15 @@ export function renderApp(root: HTMLElement): void {
     for (const [action, active] of Object.entries(states)) syncChoice(action, active);
     for (const layout of LAYOUT_ORDER) syncChoice(`layout-${layout}`, layout === currentLayout);
     for (const mode of DISPLAY_MODE_ORDER) syncChoice(`mode-${mode}`, mode === chart.mode);
-    syncChoice("parameter-single-ended", parameterMode === "single-ended");
-    syncChoice("parameter-mixed-mode", parameterMode === "mixed-mode");
-    parameterModeSelect.value = parameterMode;
+    const fileMixedMode = sourceData.mixedModePorts;
+    syncChoice("parameter-single-ended", parameterMode === "single-ended" && !fileMixedMode);
+    syncChoice("parameter-mixed-mode", parameterMode === "mixed-mode" || !!fileMixedMode);
+    parameterModeSelect.value = fileMixedMode ? "file-mixed-mode" : parameterMode;
+    parameterModeSelect.disabled = !!fileMixedMode;
     const mapping = requiredElement<HTMLElement>("#port-mapping");
-    mapping.hidden = parameterMode !== "mixed-mode" || !mixedModeData;
-    mapping.textContent = mixedModeData && parameterMode === "mixed-mode"
-      ? `端口映射：${mixedModeMapping(mixedModeData)}`
-      : "";
+    const mappingText = fileMixedMode?.join(" · ") ?? (mixedModeData && parameterMode === "mixed-mode" ? mixedModeMapping(mixedModeData) : "");
+    mapping.hidden = mappingText === "";
+    mapping.textContent = mappingText ? t(`端口映射：${mappingText}`, `Port mapping · ${mappingText}`) : "";
 
     root.querySelectorAll<HTMLElement>(".legend").forEach((legend) => {
       legend.toggleAttribute("hidden", !showLegend);
@@ -540,16 +603,21 @@ export function renderApp(root: HTMLElement): void {
     });
     charts.forEach((item, index) => {
       const label = root.querySelector<HTMLElement>(`[data-mode-label="${index}"]`);
-      if (label) label.textContent = DISPLAY_MODE_LABELS[item.mode];
+      if (label) label.textContent = shellLabel(DISPLAY_MODE_LABELS[item.mode]);
       const labels = item.traceIds.map(traceLabel);
       const title = root.querySelector<HTMLElement>(`[data-plot-title="${index}"]`);
-      if (title) title.textContent = labels.length > 0 ? labels.join(" · ") : "空子图";
+      if (title) title.textContent = labels.length > 0 ? labels.join(" · ") : t("空子图", "Empty plot");
       const panel = root.querySelector<HTMLElement>(`.subplot[data-plot-index="${index}"]`);
-      panel?.setAttribute("aria-label", `子图 ${index + 1}：${labels.join("、") || "空"}`);
+      panel?.setAttribute("aria-label", t(`子图 ${index + 1}：${labels.join("、") || "空"}`, `Plot ${index + 1} · ${labels.join(", ") || "Empty"}`));
+      panel?.querySelector(".subplot-select")?.setAttribute("title", t(`选择子图 ${index + 1}`, `Select plot ${index + 1}`));
+      panel?.querySelector(".legend")?.setAttribute("aria-label", t(`子图 ${index + 1} 曲线管理`, `Plot ${index + 1} traces`));
+      panel?.querySelector(".add-trace")?.setAttribute("aria-label", t(`向子图 ${index + 1} 添加曲线`, `Add trace to plot ${index + 1}`));
+      panel?.querySelector(".add-trace")?.setAttribute("title", shellLabel("添加曲线"));
+      panel?.querySelector(".chart-canvas")?.setAttribute("aria-label", t(`子图 ${index + 1} 曲线显示区`, `Plot ${index + 1} chart area`));
     });
     displaySelect.value = chart.mode;
     const activeLabel = root.querySelector<HTMLElement>("#active-plot-label");
-    if (activeLabel) activeLabel.textContent = `子图 ${activePlotIndex + 1} · ${DISPLAY_MODE_LABELS[chart.mode]}`;
+    if (activeLabel) activeLabel.textContent = `${t("子图", "Plot")} ${activePlotIndex + 1} · ${shellLabel(DISPLAY_MODE_LABELS[chart.mode])}`;
     const range = root.querySelector<HTMLElement>("#range-label");
     if (range) {
       range.textContent = `${formatFrequency(chart.state.viewport.minFrequency)} – ${formatFrequency(chart.state.viewport.maxFrequency)}`;
@@ -561,17 +629,21 @@ export function renderApp(root: HTMLElement): void {
     const selectedRulerId = chart.state.rulers.selectedRulerId;
     const selectedRulerFrequency = selectedRulerId === null ? null : chart.rulerFrequency(selectedRulerId);
     if (cursor) {
-      const reading = chart.traceIds.length === 0
-        ? "当前子图未添加曲线"
-        : selectedMarker
-          ? `${selectedMarker.label} · ${selectedMarker.traceLabel} · ${formatFrequency(selectedMarker.frequency)} · ${selectedMarker.valueLabel} · Q 编辑 · Del 删除`
-          : selectedRulerFrequency !== null
-            ? `标尺 ${selectedRulerId} · ${formatFrequency(selectedRulerFrequency)} · Q 编辑 · Del／右键删除`
-            : chart.state.showRulers && chart.state.rulers.rulers.length > 0
-              ? chart.cursorText()
-              : "V 添加标尺 · M／D 标点 · A／B 配对";
+      let reading: string;
+      if (chart.traceIds.length === 0) {
+        reading = t("当前子图未添加曲线", "No traces added to this plot");
+      } else if (selectedMarker) {
+        reading = `${selectedMarker.label} · ${selectedMarker.traceLabel} · ${formatFrequency(selectedMarker.frequency)} · ${selectedMarker.valueLabel} · ${t("Q 编辑 · Del 删除", "Q Edit · Del Delete")}`;
+      } else if (selectedRulerFrequency !== null && !chart.isCircular) {
+        reading = `${t("标尺", "Ruler")} ${selectedRulerId} · ${formatFrequency(selectedRulerFrequency)} · ${t("Q 编辑 · Del／右键删除", "Q Edit · Del/right-click Delete")}`;
+      } else if (chart.isCircular || (chart.state.showRulers && chart.state.rulers.rulers.length > 0)) {
+        reading = chart.cursorText();
+      } else {
+        reading = t("V 添加标尺 · M／D 标点 · A／B 配对", "V Add ruler · M/D Markers · A/B Pair");
+      }
       const outsideCount = chart.outOfRangeMeasurementCount;
-      cursor.textContent = `${reading}${outsideCount > 0 ? ` · ${outsideCount} 个测量对象在视图外` : ""}`;
+      cursor.textContent = outsideCount > 0
+        ? `${reading} · ${t(`${outsideCount} 个测量对象在视图外`, `${outsideCount} outside view`)}` : reading;
     }
   }
 
@@ -585,6 +657,10 @@ export function renderApp(root: HTMLElement): void {
     return traceMetadata.get(id)?.label ?? id;
   }
 
+  function traceDescription(trace: Trace): string {
+    return t(trace.description, trace.descriptionEn ?? trace.description);
+  }
+
   function traceSwatch(id: TraceId): string {
     const dark = document.documentElement.dataset.effectiveTheme === "dark";
     return `<span class="trace-swatch" style="--trace-color: ${traceColor(id, dark)}" aria-hidden="true"></span>`;
@@ -594,11 +670,12 @@ export function renderApp(root: HTMLElement): void {
     return traceIds.map((id) => {
       const trace = traceMetadata.get(id);
       const label = traceLabel(id);
+      const description = trace ? traceDescription(trace) : "";
       return `<span class="legend-item" data-trace-item="${id}">
-        <button type="button" class="trace-remove" data-plot-index="${plotIndex}" data-remove-trace="${id}" aria-label="从子图 ${plotIndex + 1} 删除 ${label}" title="从当前子图删除 ${label}"><i data-lucide="x" aria-hidden="true"></i></button>
-        <button type="button" class="trace-toggle" data-plot-index="${plotIndex}" data-trace="${id}" aria-pressed="true" title="显示或隐藏 ${label}（${trace?.description ?? label}）">
+        <button type="button" class="trace-remove" data-plot-index="${plotIndex}" data-remove-trace="${id}" aria-label="${t(`从子图 ${plotIndex + 1} 删除 ${label}`, `Remove ${label} from plot ${plotIndex + 1}`)}" title="${t(`从当前子图删除 ${label}`, `Remove ${label} from the current plot`)}"><i data-lucide="x" aria-hidden="true"></i></button>
+        <button type="button" class="trace-toggle" data-plot-index="${plotIndex}" data-trace="${id}" aria-pressed="true" title="${t(`显示或隐藏 ${label}（${description || label}）`, `Show or hide ${label} (${description || label})`)}">
           ${traceSwatch(id)}
-          <span><strong>${label}</strong><small>${trace?.description ?? ""}</small></span>
+          <span><strong>${label}</strong><small>${description}</small></span>
         </button>
       </span>`;
     }).join("");
@@ -618,16 +695,18 @@ export function renderApp(root: HTMLElement): void {
     const available = traces.filter((trace) => !chart.traceIds.includes(trace.id));
     const query = traceSearchInput.value.trim().toLocaleLowerCase();
     const filtered = query
-      ? available.filter((trace) => `${trace.label} ${trace.description}`.toLocaleLowerCase().includes(query))
+      ? available.filter((trace) => `${trace.label} ${traceDescription(trace)}`.toLocaleLowerCase().includes(query))
       : available;
     const title = root.querySelector<HTMLElement>("#trace-dialog-title");
-    if (title) title.textContent = `添加曲线 · 子图 ${traceDialogPlotIndex + 1}`;
+    if (title) title.textContent = t(`添加曲线 · 子图 ${traceDialogPlotIndex + 1}`, `Add trace · Plot ${traceDialogPlotIndex + 1}`);
     traceOptions.innerHTML = filtered.length > 0 ? filtered.map((trace) => `
       <button type="button" class="trace-option" data-add-trace-id="${trace.id}">
         ${traceSwatch(trace.id)}
-        <span><strong>${trace.label}</strong><small>${trace.description}</small></span>
+        <span><strong>${trace.label}</strong><small>${traceDescription(trace)}</small></span>
         <i data-lucide="plus" aria-hidden="true"></i>
-      </button>`).join("") : `<p class="trace-options-empty">${available.length === 0 ? "所有可用曲线均已添加到当前子图。" : "没有匹配的曲线，请尝试其他关键词。"}</p>`;
+      </button>`).join("") : `<p class="trace-options-empty">${available.length === 0
+        ? t("所有可用曲线均已添加到当前子图。", "This plot already contains all available traces.")
+        : t("没有匹配的曲线，请尝试其他关键词。", "No matching traces. Try a different search.")}</p>`;
     createIcons({ icons, root: traceDialog, attrs: { "stroke-width": 1.7, "aria-hidden": "true" } });
   }
 
@@ -643,19 +722,21 @@ export function renderApp(root: HTMLElement): void {
 
   function openAxisEditor(chart: ChartView, axis: AxisKind, bound: AxisBound | "both"): void {
     if (chart.mode === "smith" || chart.mode === "polar") {
-      toast("史密斯圆和极坐标使用固定单位圆，请切换到 XY 显示形式后编辑范围。");
+      toast(t("史密斯圆和极坐标使用固定单位圆，请切换到 XY 显示形式后编辑范围。", "Smith and polar plots use a fixed unit circle. Switch to an XY plot to edit axis limits."));
       return;
     }
     axisEdit = { chart, axis, bound };
     const editingBoth = bound === "both";
-    const axisLabel = axis === "frequency" ? "横轴" : "纵轴";
-    const boundLabel = bound === "min" ? "最小值" : "最大值";
+    const axisLabel = axis === "frequency" ? t("横轴", "X-axis") : t("纵轴", "Y-axis");
+    const boundLabel = bound === "min" ? t("最小值", "minimum") : t("最大值", "maximum");
     requiredElement<HTMLElement>("#axis-range-title").textContent = editingBoth
-      ? `修改${axisLabel}范围`
-      : `编辑${axisLabel}${boundLabel}`;
+      ? t(`修改${axisLabel}范围`, `Edit ${axisLabel} range`)
+      : t(`编辑${axisLabel}${boundLabel}`, `Edit ${axisLabel} ${boundLabel}`);
     requiredElement<HTMLElement>("#axis-range-description").textContent = axis === "frequency"
-      ? `输入${editingBoth ? "最小和最大" : ""}频率及可选单位，例如 100 k、20 MHz 或 2 G。`
-      : `输入${DISPLAY_MODE_LABELS[chart.mode]}的${editingBoth ? "最小值和最大值" : "坐标边界"}，例如 250 m 或 -40 dB。`;
+      ? t(`输入${editingBoth ? "最小和最大" : ""}频率及可选单位，例如 100 k、20 MHz 或 2 G。`,
+        `Enter ${editingBoth ? "the minimum and maximum frequencies" : "a frequency"}, optionally with units (100 k, 20 MHz or 2 G).`)
+      : t(`输入${DISPLAY_MODE_LABELS[chart.mode]}的${editingBoth ? "最小值和最大值" : "坐标边界"}，例如 250 m 或 -40 dB。`,
+        `Enter ${editingBoth ? "the minimum and maximum" : "an axis limit"} for ${shellLabel(DISPLAY_MODE_LABELS[chart.mode])} (250 m or −40 dB).`);
     const formatBound = (endpoint: AxisBound): string => {
       const value = axis === "frequency"
         ? endpoint === "min" ? chart.state.viewport.minFrequency : chart.state.viewport.maxFrequency
@@ -664,7 +745,7 @@ export function renderApp(root: HTMLElement): void {
         ? formatFrequency(value)
         : `${Number(value.toPrecision(10))}${chart.mode === "xy-db" || chart.mode === "xy-logdb" ? " dB" : ""}`;
     };
-    requiredElement<HTMLElement>("#axis-range-min-caption").textContent = editingBoth ? "最小值" : "坐标数值";
+    requiredElement<HTMLElement>("#axis-range-min-caption").textContent = editingBoth ? t("最小值", "Minimum") : shellLabel("坐标数值");
     axisRangeInput.value = formatBound(bound === "max" ? "max" : "min");
     axisRangeMaxInput.value = formatBound("max");
     axisRangeMaxField.hidden = !editingBoth;
@@ -674,57 +755,60 @@ export function renderApp(root: HTMLElement): void {
     axisRangeInput.removeAttribute("aria-invalid");
     axisRangeMaxInput.removeAttribute("aria-invalid");
     axisRangeDialog.showModal();
-    requestAnimationFrame(() => {
-      axisRangeInput.focus();
-      axisRangeInput.select();
-    });
+    axisRangeInput.focus();
+    axisRangeInput.select();
   }
 
   function openMarkerEditor(chart: ChartView, id: number): void {
     const details = chart.markerDetails(id);
     if (!details) {
-      toast("找不到要编辑的标点。");
+      toast(t("找不到要编辑的标点。", "The marker to edit could not be found."));
       return;
     }
     markerEdit = { chart, id, kind: "marker" };
-    requiredElement<HTMLElement>("#marker-dialog-title").textContent = `编辑标点 ${details.label}`;
-    requiredElement<HTMLElement>("#marker-description").textContent =
-      `${details.traceLabel} · ${details.quantity} · 可修改频率，或输入值以寻找最近的曲线等值点。`;
-    requiredElement<HTMLElement>("#marker-reading").textContent = `当前读数：${details.valueLabel}`;
+    const complex = details.quantity === "complex";
+    requiredElement<HTMLElement>("#marker-dialog-title").textContent = t(`编辑标点 ${details.label}`, `Edit marker ${details.label}`);
+    requiredElement<HTMLElement>("#marker-description").textContent = complex
+      ? t(`${details.traceLabel} · 输入频率以移动标点。`, `${details.traceLabel} · Enter a frequency to move the marker.`)
+      : t(`${details.traceLabel} · ${details.quantity} · 可修改频率，或输入值以寻找最近的曲线等值点。`,
+        `${details.traceLabel} · ${details.quantity} · Change the frequency or enter a value to find the nearest match on the trace.`);
+    requiredElement<HTMLElement>("#marker-reading").textContent = t(`当前读数：${details.valueLabel}`, `Current reading · ${details.valueLabel}`);
     const unit = details.quantity === "db" ? "dB" : details.quantity === "phase" ? "°" : "";
-    requiredElement<HTMLElement>("#marker-value-caption").textContent = `值${unit ? `（${unit}）` : ""}`;
-    requiredElement<HTMLElement>("#marker-input-note").textContent =
-      "频率和值支持 u、m、k、M、G 工程前缀。修改值时自动定位到最近的曲线等值点；无交点时移动到左端。";
-    requiredElement<HTMLButtonElement>('[data-action="delete-marker"]').textContent = "删除标点";
-    markerValueField.hidden = false;
-    markerValueInput.required = true;
-    markerFrequencyInput.value = formatFrequency(details.frequency);
-    markerValueInput.value = details.valueLabel;
+    requiredElement<HTMLElement>("#marker-value-caption").textContent = t(`值${unit ? `（${unit}）` : ""}`, `Value${unit ? ` (${unit})` : ""}`);
+    requiredElement<HTMLElement>("#marker-input-note").textContent = complex
+      ? t("频率须位于曲线的频率范围内，支持 u、m、k、M、G 工程前缀和 Hz 单位。",
+        "Enter a frequency in the trace's range. Use u, m, k, M or G prefixes and optional Hz.")
+      : t("频率和值支持 u、m、k、M、G 工程前缀。修改值时自动定位到最近的曲线等值点；无交点时移动到左端。",
+        "Use u, m, k, M or G prefixes for frequency and value. A value moves the marker to the nearest match, or to the left edge if there is no match.");
+    requiredElement<HTMLButtonElement>('[data-action="delete-marker"]').textContent = t("删除标点", "Delete marker");
+    markerValueField.hidden = complex;
+    markerValueInput.required = !complex;
+    markerFrequencyInput.value = complex ? String(details.frequency) : formatFrequency(details.frequency);
+    markerValueInput.value = complex ? "" : details.valueLabel;
     markerValueInput.dataset.dirty = "false";
     markerError.hidden = true;
     markerError.textContent = "";
     markerFrequencyInput.removeAttribute("aria-invalid");
     markerValueInput.removeAttribute("aria-invalid");
     markerDialog.showModal();
-    requestAnimationFrame(() => {
-      markerFrequencyInput.focus();
-      markerFrequencyInput.select();
-    });
+    markerFrequencyInput.focus();
+    markerFrequencyInput.select();
   }
 
   function openRulerEditor(chart: ChartView, id: number): void {
     const frequency = chart.rulerFrequency(id);
     if (frequency === null) {
-      toast("找不到要编辑的标尺。");
+      toast(t("找不到要编辑的标尺。", "The ruler to edit could not be found."));
       return;
     }
     markerEdit = { chart, id, kind: "ruler" };
-    requiredElement<HTMLElement>("#marker-dialog-title").textContent = `编辑标尺 ${id}`;
-    requiredElement<HTMLElement>("#marker-description").textContent = "调整标尺的频率位置；删除标尺不会影响其他标尺或标点。";
-    requiredElement<HTMLElement>("#marker-reading").textContent = `当前频率：${formatFrequency(frequency)}`;
+    requiredElement<HTMLElement>("#marker-dialog-title").textContent = t(`编辑标尺 ${id}`, `Edit ruler ${id}`);
+    requiredElement<HTMLElement>("#marker-description").textContent = t("调整标尺的频率位置。", "Change the ruler frequency.");
+    requiredElement<HTMLElement>("#marker-reading").textContent = t(`当前频率：${formatFrequency(frequency)}`, `Current frequency · ${formatFrequency(frequency)}`);
     requiredElement<HTMLElement>("#marker-input-note").textContent =
-      "支持 u、m、k、M、G 工程前缀和 Hz 单位。频率须位于当前横轴范围内。";
-    requiredElement<HTMLButtonElement>('[data-action="delete-marker"]').textContent = "删除标尺";
+      t("支持 u、m、k、M、G 工程前缀和 Hz 单位。频率须位于当前横轴范围内。",
+        "Use u, m, k, M or G prefixes and optional Hz. Enter a frequency within the current X-axis range.");
+    requiredElement<HTMLButtonElement>('[data-action="delete-marker"]').textContent = t("删除标尺", "Delete ruler");
     markerValueField.hidden = true;
     markerValueInput.required = false;
     markerFrequencyInput.value = formatFrequency(frequency);
@@ -732,10 +816,8 @@ export function renderApp(root: HTMLElement): void {
     markerError.textContent = "";
     markerFrequencyInput.removeAttribute("aria-invalid");
     markerDialog.showModal();
-    requestAnimationFrame(() => {
-      markerFrequencyInput.focus();
-      markerFrequencyInput.select();
-    });
+    markerFrequencyInput.focus();
+    markerFrequencyInput.select();
   }
 
   function updateParameterDataset(): void {
@@ -743,29 +825,51 @@ export function renderApp(root: HTMLElement): void {
     traceMetadata = new Map(traces.map((trace) => [trace.id, trace]));
     activePlotIndex = 0;
     buildCharts();
-    const referenceResistance = sourceData.referenceResistance;
-    requiredElement<HTMLElement>("#dataset-description").textContent = parameterMode === "mixed-mode" && mixedModeData
-      ? `${currentFileName} · ${sourceData.portCount} 物理端口 → ${mixedModeData.portCount} 逻辑端口 · Z0 = ${referenceResistance} Ω · Zdiff = ${referenceResistance * 2} Ω · Zcm = ${referenceResistance / 2} Ω`
-      : `${currentFileName} · ${sourceData.portCount} 物理端口 · ${referenceResistance} Ω`;
-    requiredElement<HTMLElement>("#point-count").textContent = `${currentPointCount} 频点`;
+    syncDatasetLabels();
     syncChartUi();
   }
 
+  function syncDatasetLabels(): void {
+    const referenceResistance = sourceData.referenceResistance;
+    const name = currentFileName ?? t("演示网络", "Demo network");
+    const portCount = sourceData.portCount;
+    const physicalPorts = t(`${portCount} 物理端口`, `${portCount} physical ${portCount === 1 ? "port" : "ports"}`);
+    const logicalPorts = mixedModeData
+      ? t(`${mixedModeData.portCount} 逻辑端口`, `${mixedModeData.portCount} logical ports`) : "";
+    const references = sourceData.referenceResistances;
+    const resistanceLabel = references?.some((value) => value !== referenceResistance)
+      ? `Z0 = [${references.join(", ")}] Ω` : `${referenceResistance} Ω`;
+    const fileModeLabel = sourceData.mixedModePorts ? ` · ${shellLabel("文件混合模")}` : "";
+    requiredElement<HTMLElement>("#dataset-description").textContent = parameterMode === "mixed-mode" && mixedModeData
+      ? `${name} · ${physicalPorts} → ${logicalPorts} · Z0 = ${referenceResistance} Ω · Zdiff = ${referenceResistance * 2} Ω · Zcm = ${referenceResistance / 2} Ω`
+      : `${name} · ${physicalPorts} · ${resistanceLabel}${fileModeLabel}`;
+    requiredElement<HTMLElement>("#point-count").textContent = t(`${currentPointCount} 频点`,
+      `${currentPointCount} frequency ${currentPointCount === 1 ? "point" : "points"}`);
+    requiredElement<HTMLElement>("#data-mode").textContent = currentFileName
+      ? t(`${currentFileName} · 本地文件`, `${currentFileName} · Local file`)
+      : t("界面预览 · 示例数据", "Preview · Demo data");
+  }
+
   function setParameterMode(mode: ParameterMode): void {
+    if (sourceData.mixedModePorts) {
+      toast(t("当前文件已包含混合模 S 参数，曲线按文件中的端口顺序显示。", "This file contains mixed-mode S-parameters. Traces follow its port order."));
+      return;
+    }
     if (mode === "mixed-mode" && !mixedModeData) {
       try {
         mixedModeData = transformToMixedMode(sourceData, mixedModeConfig);
       } catch (error) {
         parameterModeSelect.value = parameterMode;
-        toast(error instanceof Error ? error.message : "无法生成混合模数据。");
+        toast(error instanceof Error ? error.message : t("无法生成混合模数据。", "Could not calculate mixed-mode data."));
         return;
       }
     }
     parameterMode = mode;
     updateParameterDataset();
-    requiredElement<HTMLElement>("#status-message").textContent = mode === "mixed-mode"
-      ? `已切换为混合模视图 · ${mixedModeMapping(mixedModeData as MixedModeData)}`
-      : "已切换为原始单端视图";
+    const mapping = mixedModeData ? mixedModeMapping(mixedModeData) : "";
+    setStatus(() => mode === "mixed-mode"
+      ? t(`已切换为混合模视图 · ${mapping}`, `Mixed-mode view · ${mapping}`)
+      : t("已切换为原始单端视图", "Original single-ended view"));
   }
 
   function availablePairingPorts(config = pairingDraft): number[] {
@@ -782,11 +886,11 @@ export function renderApp(root: HTMLElement): void {
     const pair = pairingDialog.querySelector<HTMLButtonElement>('[data-pairing-add="pair"]');
     if (single) {
       single.disabled = available < 1;
-      single.title = available < 1 ? "所有物理端口均已配置" : "添加一个单端端口";
+      single.title = available < 1 ? t("所有物理端口均已配置", "All physical ports are assigned") : t("添加一个单端端口", "Add a single-ended port");
     }
     if (pair) {
       pair.disabled = available < 2;
-      pair.title = available < 2 ? "添加差分对至少需要两个空闲物理端口" : "添加一个差分对";
+      pair.title = available < 2 ? t("添加差分对至少需要两个空闲物理端口", "A differential pair needs two free physical ports") : t("添加一个差分对", "Add a differential pair");
     }
   }
 
@@ -799,9 +903,17 @@ export function renderApp(root: HTMLElement): void {
   }
 
   function openPairingDialog(): void {
+    if (sourceData.mixedModePorts) {
+      toast(t("当前文件已包含混合模 S 参数，端口配对来自文件。", "The port pairs come from the imported mixed-mode S-parameters."));
+      return;
+    }
+    if (sourceData.referenceResistances?.some((value) => value !== sourceData.referenceResistance)) {
+      toast(t("混合模转换需要各端口使用相同的参考阻抗。", "Mixed-mode conversion requires the same reference resistance on all ports."));
+      return;
+    }
     pairingDraft = structuredClone(mixedModeConfig);
     requiredElement<HTMLElement>("#pairing-description").textContent =
-      `配置 ${sourceData.portCount} 个物理端口。未配对端口可保留为单端；差分对的顺序决定 D1、D2 等逻辑编号。`;
+      t(`配置 ${sourceData.portCount} 个物理端口。未配对端口可保留为单端；差分对的顺序决定 D1、D2 等逻辑编号。`, `Configure ${sourceData.portCount} physical ports. Unpaired ports can stay single-ended. Differential pair order determines logical IDs such as D1 and D2.`);
     renderPairingEditor();
     pairingDialog.showModal();
     requestAnimationFrame(() => pairingRows.querySelector<HTMLSelectElement>("select")?.focus());
@@ -813,9 +925,9 @@ export function renderApp(root: HTMLElement): void {
     mixedModeData = transformed;
     parameterMode = "mixed-mode";
     updateParameterDataset();
-    requiredElement<HTMLElement>("#status-message").textContent =
-      `已应用端口配对 · ${mixedModeMapping(transformed)}`;
-    toast("混合模曲线已更新，可通过子图“＋”添加共模和模式转换曲线。");
+    const mapping = mixedModeMapping(transformed);
+    setStatus(() => t(`已应用端口配对 · ${mapping}`, `Port pairing applied · ${mapping}`));
+    toast(t("混合模曲线已更新，可通过子图“＋”添加共模和模式转换曲线。", "Mixed-mode traces updated. Use + on a plot to add common-mode and mode conversion traces."));
   }
 
   function buildCharts(): void {
@@ -829,15 +941,15 @@ export function renderApp(root: HTMLElement): void {
     chartGrid.dataset.layout = currentLayout;
     chartGrid.innerHTML = plotTraces.map((traceIds, plotIndex) => {
       const labels = traceIds.map(traceLabel);
-      return `<section class="subplot${plotIndex === activePlotIndex ? " is-selected" : ""}" data-plot-index="${plotIndex}" data-selected="${plotIndex === activePlotIndex}" aria-label="子图 ${plotIndex + 1}：${labels.join("、")}">
+      return `<section class="subplot${plotIndex === activePlotIndex ? " is-selected" : ""}" data-plot-index="${plotIndex}" data-selected="${plotIndex === activePlotIndex}">
         <div class="subplot-heading">
-          <button type="button" class="subplot-select" data-select-plot="${plotIndex}" aria-pressed="${plotIndex === activePlotIndex}" title="选择子图 ${plotIndex + 1}">
-            <strong data-plot-title="${plotIndex}">${labels.join(" · ") || "空子图"}</strong><small data-mode-label="${plotIndex}">${DISPLAY_MODE_LABELS["xy-db"]}</small>
+          <button type="button" class="subplot-select" data-select-plot="${plotIndex}" aria-pressed="${plotIndex === activePlotIndex}">
+            <strong data-plot-title="${plotIndex}">${labels.join(" · ")}</strong><small data-mode-label="${plotIndex}"></small>
           </button>
-          <div class="legend" aria-label="子图 ${plotIndex + 1} 曲线管理">${legendMarkup(plotIndex, traceIds)}</div>
-          <button type="button" class="add-trace" data-add-trace="${plotIndex}" aria-label="向子图 ${plotIndex + 1} 添加曲线" title="添加曲线"><i data-lucide="plus" aria-hidden="true"></i></button>
+          <div class="legend">${legendMarkup(plotIndex, traceIds)}</div>
+          <button type="button" class="add-trace" data-add-trace="${plotIndex}"><i data-lucide="plus" aria-hidden="true"></i></button>
         </div>
-        <div id="chart-${plotIndex}" class="chart-canvas" aria-label="子图 ${plotIndex + 1} 曲线显示区"></div>
+        <div id="chart-${plotIndex}" class="chart-canvas"></div>
       </section>`;
     }).join("");
     createIcons({ icons, root: chartGrid, attrs: { "stroke-width": 1.7, "aria-hidden": "true" } });
@@ -869,8 +981,8 @@ export function renderApp(root: HTMLElement): void {
     activePlotIndex = 0;
     buildCharts();
     syncChartUi();
-    const status = root.querySelector<HTMLElement>("#status-message");
-    if (status) status.textContent = `已切换为${LAYOUT_DEFINITIONS[layout].label}`;
+    const label = LAYOUT_DEFINITIONS[layout].label;
+    setStatus(() => t(`已切换为${label}`, `Layout · ${shellLabel(label)}`));
   }
 
   function exportSvg(): void {
@@ -888,7 +1000,7 @@ export function renderApp(root: HTMLElement): void {
     anchor.click();
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast("当前子图已导出为 SVG。 ");
+    toast(t("当前子图已导出为 SVG。 ", "Current plot exported as SVG."));
   }
 
   function showInfo(kind: "shortcuts" | "about"): void {
@@ -896,29 +1008,40 @@ export function renderApp(root: HTMLElement): void {
     const content = root.querySelector<HTMLElement>("#info-content");
     if (!title || !content) return;
     if (kind === "shortcuts") {
-      title.textContent = "键盘快捷键";
-      content.innerHTML = `<dl class="shortcut-list">
-        <div><dt>打开文件</dt><dd>Ctrl + O</dd></div>
-        <div><dt>导出当前子图 SVG</dt><dd>Ctrl + S</dd></div>
-        <div><dt>单图 / 左右 / 上下 / 四宫格</dt><dd>Ctrl + 1…4</dd></div>
-        <div><dt>放大 / 缩小</dt><dd>Ctrl + + / Ctrl + −</dd></div>
-        <div><dt>适应窗口 / 撤销</dt><dd>F / U</dd></div>
-        <div><dt>添加一根标尺</dt><dd>V</dd></div>
-        <div><dt>曲线标点 / 链式差值</dt><dd>M / D</dd></div>
-        <div><dt>固定配对起点 / 终点</dt><dd>A / B</dd></div>
-        <div><dt>编辑选中标点或标尺</dt><dd>Q；标点也可右键</dd></div>
-        <div><dt>删除选中标点或标尺</dt><dd>Del；标尺也可右键</dd></div>
-        <div><dt>移动选中的标尺或标点</dt><dd>拖拽 / 滚轮</dd></div>
-        <div><dt>平移</dt><dd>鼠标左键拖拽空白区</dd></div>
-        <div><dt>框选缩放</dt><dd>鼠标右键拖拽空白区</dd></div>
-        <div><dt>网格 / 图例</dt><dd>G / L</dd></div>
-        <div><dt>切换主题</dt><dd>T</dd></div>
-      </dl><p class="dialog-note">先将鼠标靠近 XY 曲线，再按 M、A 或 B；D 沿用上一个标点的曲线。滚轮向上提高频率；未选中测量对象时，滚轮用于缩放。</p>`;
+      title.textContent = shellLabel("键盘快捷键");
+      const shortcuts = [
+        [t("打开文件", "Open file"), "Ctrl + O"],
+        [t("导出当前子图 SVG", "Export current plot as SVG"), "Ctrl + S"],
+        [t("单图 / 左右 / 上下 / 四宫格", "Single / Side by side / Stacked / Grid"), "Ctrl + 1…4"],
+        [t("放大 / 缩小", "Zoom in/out"), "Ctrl + + / Ctrl + −"],
+        [t("适应窗口 / 撤销", "Fit / Undo"), "F / U"],
+        [t("添加一根标尺", "Add ruler"), "V"],
+        [t("曲线标点", "Add marker"), "M"],
+        [t("链式差值 / 固定配对（XY）", "Chained delta / Fixed pair (XY)"), "D / A / B"],
+        [t("编辑选中标点或标尺", "Edit selected marker or ruler"), t("Q；标点也可右键", "Q / Right-click marker")],
+        [t("删除选中标点或标尺", "Delete selected marker or ruler"), t("Del；标尺也可右键", "Del / Right-click ruler")],
+        [t("移动选中的标尺或标点", "Move selected ruler or marker"), t("拖拽 / XY 滚轮", "Drag / Scroll on XY")],
+        [t("平移", "Pan"), t("鼠标左键拖拽空白区", "Left-drag empty space")],
+        [t("框选缩放", "Box zoom"), t("鼠标右键拖拽空白区", "Right-drag empty space")],
+        [t("网格 / 图例", "Grid / Legend"), "G / L"],
+        [t("切换主题", "Toggle theme"), "T"],
+      ];
+      content.innerHTML = `<dl class="shortcut-list">${shortcuts.map(([label, key]) => `<div><dt>${label}</dt><dd>${key}</dd></div>`).join("")}</dl>
+        <p class="dialog-note">${t(
+          "将鼠标靠近曲线后按 M 添加标点。史密斯圆和极坐标图的标点显示频率、实部和虚部。XY 图中，D 沿用上一个标点的曲线，滚轮可移动选中的测量对象或缩放视图。",
+          "Move the pointer near a trace and press M. Smith and polar markers show frequency and the real and imaginary components. On XY plots, D uses the previous marker's trace and scrolling moves a selected measurement or zooms the view.",
+        )}</p>`;
     } else {
-      title.textContent = "关于 S 参数阅读器";
-      content.innerHTML = `<div class="about-product"><span class="app-symbol"><i data-lucide="activity" aria-hidden="true"></i></span><strong>S 参数阅读器</strong><span>1.0.0 · 本地解析</span></div>
-        <p>独立、本地的 Touchstone 1.x 文件阅读工具，支持 1–16 端口完整 S 参数矩阵、可配置端口配对和混合模变换，以及 RI、MA、DB 数据格式。</p>
-        <p class="dialog-note">文件只在当前浏览器中读取，不会上传。暂不支持 Touchstone 2.0、Y／Z／G／H 参数和矩阵省略格式。</p>`;
+      title.textContent = shellLabel("关于 S 参数阅读器");
+      content.innerHTML = `<div class="about-product"><span class="app-symbol"><i data-lucide="activity" aria-hidden="true"></i></span><strong>${shellLabel("S 参数阅读器")}</strong><span>1.0.1 · ${t("本地解析", "Local processing")}</span></div>
+        <p>${t(
+          "在本地查看 1–16 端口的 Touchstone 1.x 和 2.x S 参数，支持 RI、MA、DB 数据格式以及端口配对和混合模变换。",
+          "View 1–16 port Touchstone 1.x and 2.x S-parameters locally in RI, MA or DB format. Configure port pairs and calculate mixed-mode S-parameters.",
+        )}</p>
+        <p class="dialog-note">${t(
+          "文件只在当前浏览器中读取，不会上传。支持 .s1p 至 .s16p、.snp 和 .ts。",
+          "Files stay in this browser. Supported extensions include .s1p through .s16p, .snp and .ts.",
+        )}</p>`;
     }
     createIcons({ icons, root: infoDialog, attrs: { "stroke-width": 1.7, "aria-hidden": "true" } });
     infoDialog.showModal();
@@ -946,6 +1069,9 @@ export function renderApp(root: HTMLElement): void {
         break;
       case "preferences":
         preferencesDialog.showModal();
+        break;
+      case "language":
+        changeLanguage(currentLanguage() === "en" ? "zh-CN" : "en");
         break;
       case "parameter-single-ended":
         setParameterMode("single-ended");
@@ -993,7 +1119,7 @@ export function renderApp(root: HTMLElement): void {
         break;
       case "toggle-cursor":
         if (chart) {
-          if (chart.mode === "smith" || chart.mode === "polar") toast("标尺仅支持 XY 显示形式。");
+          if (chart.mode === "smith" || chart.mode === "polar") toast(t("标尺仅支持 XY 显示形式。", "Rulers are available on XY plots."));
           else chart.setRulersVisible(!chart.state.showRulers);
           syncChartUi();
         }
@@ -1005,7 +1131,7 @@ export function renderApp(root: HTMLElement): void {
             rebuildLegend(activePlotIndex);
             syncChartUi();
           }
-          toast(undone ? "已撤销当前子图的上一步操作。" : "当前子图没有可撤销的操作。");
+          toast(undone ? t("已撤销当前子图的上一步操作。", "Undid the last action in the current plot.") : t("当前子图没有可撤销的操作。", "The current plot has no actions to undo."));
         }
         break;
       case "toggle-legend":
@@ -1025,9 +1151,9 @@ export function renderApp(root: HTMLElement): void {
         if (!chart) break;
         try {
           await navigator.clipboard.writeText(chart.cursorText());
-          toast("当前测量读数已复制。 ");
+          toast(t("当前测量读数已复制。 ", "Current readings copied."));
         } catch {
-          toast("无法访问剪贴板，请检查浏览器权限。 ");
+          toast(t("无法访问剪贴板，请检查浏览器权限。 ", "Clipboard unavailable. Check your browser permissions."));
         }
         break;
       case "close-info":
@@ -1053,7 +1179,7 @@ export function renderApp(root: HTMLElement): void {
             : markerEdit.chart.removeMarker(markerEdit.id);
           if (removed) {
             markerDialog.close();
-            toast(`${kind === "ruler" ? "标尺" : "标点"}已删除，可按 U 撤销。`);
+            toast(t(`${kind === "ruler" ? "标尺" : "标点"}已删除，可按 U 撤销。`, `${kind === "ruler" ? "Ruler" : "Marker"} deleted. Press U to undo.`));
           }
         }
         break;
@@ -1076,8 +1202,8 @@ export function renderApp(root: HTMLElement): void {
       const required = kind === "single" ? 1 : 2;
       if (pairingAdd.disabled || available.length < required) {
         pairingError.textContent = kind === "single"
-          ? "所有物理端口均已配置，请先删除或合并现有配置行。"
-          : "添加差分对至少需要两个空闲物理端口。";
+          ? t("所有物理端口均已配置，请先删除或合并现有配置行。", "All physical ports are assigned. Remove or merge an existing row first.")
+          : t("添加差分对至少需要两个空闲物理端口。", "A differential pair needs two free physical ports.");
         pairingError.hidden = false;
         return;
       }
@@ -1168,10 +1294,12 @@ export function renderApp(root: HTMLElement): void {
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeMenus(true);
-    const editing = event.target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName);
-    if (editing || infoDialog.open || preferencesDialog.open || traceDialog.open || pairingDialog.open
-      || axisRangeDialog.open || markerDialog.open) return;
     const key = event.key.toLowerCase();
+    const editing = event.target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName);
+    const placingMarker = key === "m" && event.target === displaySelect
+      && chartGrid.querySelector(`#chart-${activePlotIndex}:hover`);
+    if ((editing && !placingMarker) || infoDialog.open || preferencesDialog.open || traceDialog.open || pairingDialog.open
+      || axisRangeDialog.open || markerDialog.open) return;
     if (event.ctrlKey && key === "o") {
       event.preventDefault();
       void executeAction("open");
@@ -1218,12 +1346,12 @@ export function renderApp(root: HTMLElement): void {
         if (chart) toast(chart.handleMarkerKey(key.toUpperCase() as MarkerKind));
       } else if (key === "q") {
         event.preventDefault();
-        if (!activeChart()?.requestMeasurementEdit()) toast("请先选中一个标尺或标点，再按 Q 编辑。");
+        if (!activeChart()?.requestMeasurementEdit()) toast(t("请先选中一个标尺或标点，再按 Q 编辑。", "Select a ruler or marker and press Q to edit it."));
       } else if (key === "delete") {
         event.preventDefault();
         const removed = activeChart()?.deleteSelectedMeasurement();
-        if (removed) toast(`${removed === "ruler" ? "标尺" : "标点"}已删除，可按 U 撤销。`);
-        else toast("请先选中要删除的标尺或标点。");
+        if (removed) toast(t(`${removed === "ruler" ? "标尺" : "标点"}已删除，可按 U 撤销。`, `${removed === "ruler" ? "Ruler" : "Marker"} deleted. Press U to undo.`));
+        else toast(t("请先选中要删除的标尺或标点。", "Select the ruler or marker to delete."));
       }
     }
   });
@@ -1231,10 +1359,13 @@ export function renderApp(root: HTMLElement): void {
   fileInput.addEventListener("change", async () => {
     const file = fileInput.files?.[0];
     if (!file) return;
-    const status = requiredElement<HTMLElement>("#status-message");
-    status.textContent = `正在本地读取 ${file.name}…`;
+    fileInput.value = "";
+    const readId = ++fileReadId;
+    setStatus(() => t(`正在本地读取 ${file.name}…`, `Reading ${file.name} locally…`));
     try {
-      const data = parseTouchstone(file.name, await file.text());
+      const source = await file.text();
+      if (readId !== fileReadId) return;
+      const data = parseTouchstone(file.name, source);
       sourceData = data;
       mixedModeConfig = defaultMixedModeConfig(data.portCount);
       mixedModeData = null;
@@ -1242,15 +1373,21 @@ export function renderApp(root: HTMLElement): void {
       currentFileName = file.name;
       currentPointCount = data.pointCount;
       updateParameterDataset();
-      requiredElement<HTMLElement>("#data-mode").textContent = `${file.name} · 本地文件`;
-      status.textContent = `已加载 ${file.name} · ${data.portCount} 端口 · ${data.pointCount} 频点`;
-      toast(`已在本地打开 ${file.name}，可配置端口配对并切换混合模视图。`);
+      setStatus(() => t(`已加载 ${file.name} · ${data.portCount} 端口 · ${data.pointCount} 频点`,
+        `Loaded ${file.name} · ${data.portCount} ${data.portCount === 1 ? "port" : "ports"} · ${data.pointCount} frequency ${data.pointCount === 1 ? "point" : "points"}`));
+      toast(t(`已在本地打开 ${file.name}。`, `Opened ${file.name} locally.`));
     } catch (error) {
-      const message = error instanceof Error ? error.message : "无法读取文件。";
-      status.textContent = `打开 ${file.name} 失败`;
-      toast(message);
-    } finally {
-      fileInput.value = "";
+      if (readId !== fileReadId) return;
+      const message = error instanceof Error ? error.message : t("无法读取文件。", "Could not read the file.");
+      setStatus(() => t(`打开 ${file.name} 失败`, `Could not open ${file.name}`));
+      requiredElement<HTMLElement>("#info-title").textContent = t("无法打开文件", "Could not open file");
+      const name = document.createElement("strong");
+      name.className = "file-error-name";
+      name.textContent = file.name;
+      const reason = document.createElement("p");
+      reason.textContent = message;
+      requiredElement<HTMLElement>("#info-content").replaceChildren(name, reason);
+      if (!infoDialog.open) infoDialog.showModal();
     }
   });
 
@@ -1280,7 +1417,7 @@ export function renderApp(root: HTMLElement): void {
       const negative = availablePairingPorts(otherRows).find((port) => port !== positive);
       if (negative === undefined) {
         event.target.value = current.kind;
-        pairingError.textContent = "切换为差分对还需要一个空闲物理端口。";
+        pairingError.textContent = t("切换为差分对还需要一个空闲物理端口。", "Switching to a differential pair requires a free physical port.");
         pairingError.hidden = false;
         return;
       }
@@ -1297,7 +1434,7 @@ export function renderApp(root: HTMLElement): void {
       applyPairingConfig(readPairingConfig(pairingRows));
       pairingDialog.close();
     } catch (error) {
-      pairingError.textContent = error instanceof Error ? error.message : "无法应用端口配对。";
+      pairingError.textContent = error instanceof Error ? error.message : t("无法应用端口配对。", "Could not apply port pairing.");
       pairingError.hidden = false;
     }
   });
@@ -1321,11 +1458,11 @@ export function renderApp(root: HTMLElement): void {
       } else {
         edit.chart.setAxisBound(edit.axis, edit.bound, value);
       }
-      const axisLabel = edit.axis === "frequency" ? "横轴" : "纵轴";
+      const axisLabel = edit.axis === "frequency" ? t("横轴", "X-axis") : t("纵轴", "Y-axis");
       axisRangeDialog.close();
-      toast(`${axisLabel}范围已更新并锁定；解锁后可恢复自动适配。`);
+      toast(t(`${axisLabel}范围已更新并锁定；解锁后可恢复自动适配。`, `${axisLabel} range updated and locked. Unlock the axis to allow auto-fit.`));
     } catch (error) {
-      axisRangeError.textContent = error instanceof Error ? error.message : "无法应用坐标范围。";
+      axisRangeError.textContent = error instanceof Error ? error.message : t("无法应用坐标范围。", "Could not apply axis limits.");
       axisRangeError.hidden = false;
       invalidInput.setAttribute("aria-invalid", "true");
       invalidInput.focus();
@@ -1350,30 +1487,30 @@ export function renderApp(root: HTMLElement): void {
     let invalidInput = markerFrequencyInput;
     try {
       const frequency = parseEngineeringValue(markerFrequencyInput.value);
-      let message = "标尺频率已更新，可按 U 撤销。";
+      let message = t("标尺频率已更新，可按 U 撤销。", "Ruler frequency updated. Press U to undo.");
       if (edit.kind === "ruler") {
         edit.chart.setRulerFrequency(edit.id, frequency);
       } else {
         const details = edit.chart.markerDetails(edit.id);
-        if (!details) throw new Error("找不到要编辑的标点。");
-        invalidInput = markerValueInput;
-        const targetValue = parseEngineeringValue(markerValueInput.value);
-        if (markerValueInput.dataset.dirty === "true") {
+        if (!details) throw new Error(t("找不到要编辑的标点。", "The marker to edit could not be found."));
+        if (details.quantity !== "complex" && markerValueInput.dataset.dirty === "true") {
+          invalidInput = markerValueInput;
+          const targetValue = parseEngineeringValue(markerValueInput.value);
           const result = edit.chart.setMarkerValue(edit.id, targetValue);
           const actualValue = edit.chart.markerDetails(edit.id)?.valueLabel ?? String(result.value);
           message = result.matched
-            ? `已定位到最近的等值点，实际值 ${actualValue}。`
-            : `当前范围内没有该值，已移动到左端，实际值 ${actualValue}。`;
+            ? t(`已定位到最近的等值点，实际值 ${actualValue}。`, `Moved to the nearest match. Actual value ${actualValue}.`)
+            : t(`当前范围内没有该值，已移动到左端，实际值 ${actualValue}。`, `No match in the current range. Moved to the left edge at ${actualValue}.`);
         } else {
           invalidInput = markerFrequencyInput;
           edit.chart.setMarkerFrequency(edit.id, frequency);
-          message = "标点频率已更新，可按 U 撤销。";
+          message = t("标点频率已更新，可按 U 撤销。", "Marker frequency updated. Press U to undo.");
         }
       }
       markerDialog.close();
       toast(message);
     } catch (error) {
-      markerError.textContent = error instanceof Error ? error.message : "无法更新标点或标尺。";
+      markerError.textContent = error instanceof Error ? error.message : t("无法更新标点或标尺。", "Could not update the marker or ruler.");
       markerError.hidden = false;
       invalidInput.setAttribute("aria-invalid", "true");
       invalidInput.focus();
@@ -1398,6 +1535,9 @@ export function renderApp(root: HTMLElement): void {
   root.querySelectorAll<HTMLInputElement>('input[name="theme"]').forEach((input) => {
     input.addEventListener("change", () => setTheme(input.value as ThemeMode));
   });
+  root.querySelectorAll<HTMLInputElement>('input[name="language"]').forEach((input) => {
+    input.addEventListener("change", () => changeLanguage(input.value === "en" ? "en" : "zh-CN"));
+  });
   root.querySelectorAll<HTMLDialogElement>("dialog").forEach((dialog) => {
     dialog.addEventListener("click", (event) => {
       if (event.target === dialog) dialog.close();
@@ -1409,8 +1549,25 @@ export function renderApp(root: HTMLElement): void {
       charts.forEach((chart) => chart.render());
     }
   });
+  if (externallyManagedTheme) {
+    // 宿主题脚本只更新根节点属性；图表仍需按新主题重新解析曲线颜色。
+    const themeObserver = new MutationObserver(() => {
+      applyTheme(false);
+      charts.forEach((chart) => chart.render());
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-effective-theme"],
+    });
+  }
 
   buildCharts();
   applyTheme();
-  syncChartUi();
+  let savedLanguage: Language = "zh-CN";
+  try {
+    if (localStorage.getItem(LANGUAGE_STORAGE_KEY) === "en") savedLanguage = "en";
+  } catch {
+    // Default to Chinese when storage is unavailable.
+  }
+  applyLanguage(savedLanguage);
 }

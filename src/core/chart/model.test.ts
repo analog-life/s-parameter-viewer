@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { createDemoTraces } from "./demo";
 import {
   DEFAULT_VIEWPORT,
+  complexAtFrequency,
   createViewport,
   formatFrequency,
   formatLogFrequency,
+  nearestComplexFrequency,
   nearestFrequencyForValue,
   valueAtFrequency,
   zoomViewport,
@@ -12,6 +14,54 @@ import {
 } from "./model";
 
 describe("chart model", () => {
+  it("直流频点可插值、定位，并可从对数轴适配范围排除", () => {
+    const trace: Trace = {
+      id: "S11", label: "S11", description: "",
+      points: [
+        { frequency: 0, real: 0, imag: 0 },
+        { frequency: 2e9, real: 0.6, imag: 0.8 },
+      ],
+    };
+    expect(createViewport([trace]).minFrequency).toBe(0);
+    expect(createViewport([trace], "db", true).minFrequency).toBeGreaterThan(0);
+    expect(complexAtFrequency(trace, 1e9)).toEqual({ real: 0.3, imag: 0.4 });
+    expect(nearestComplexFrequency(trace, { real: 0.3, imag: 0.4 }, 0.01)?.frequency).toBe(1e9);
+    expect(nearestFrequencyForValue(trace, "real", 0.1, 0).frequency / 1e9).toBeCloseTo(1 / 3);
+  });
+
+  it("沿复数轨迹选取最近位置并用相同的对数频率插值还原读数", () => {
+    const trace: Trace = {
+      id: "S11", label: "S11", description: "",
+      points: [
+        { frequency: 1e9, real: 0, imag: 0 },
+        { frequency: 4e9, real: 0.6, imag: 0.8 },
+      ],
+    };
+    const marker = nearestComplexFrequency(trace, { real: 0.3, imag: 0.4 }, 0.01)!;
+    expect(marker.frequency / 1e9).toBeCloseTo(2);
+    const reading = complexAtFrequency(trace, marker.frequency);
+    expect(reading.real).toBeCloseTo(0.3);
+    expect(reading.imag).toBeCloseTo(0.4);
+  });
+
+  it("仅在单位圆内选点，包括两端均被裁剪的线段和单频点", () => {
+    const trace: Trace = {
+      id: "S11", label: "S11", description: "",
+      points: [
+        { frequency: 1e9, real: -2, imag: 0.2 },
+        { frequency: 4e9, real: 2, imag: 0.2 },
+      ],
+    };
+    const pointer = { real: 1.2, imag: 0.2 };
+    expect(nearestComplexFrequency(trace, pointer, 0.1)).toBeNull();
+    const marker = nearestComplexFrequency(trace, pointer, 0.5)!;
+    const reading = complexAtFrequency(trace, marker.frequency);
+    expect(reading.real).toBeCloseTo(Math.sqrt(0.96));
+    expect(reading.imag).toBeCloseTo(0.2);
+    trace.points = [{ frequency: 1e9, real: 0, imag: 0 }];
+    expect(nearestComplexFrequency(trace, { real: 0, imag: 0 }, 0.01)?.frequency).toBe(1e9);
+  });
+
   it("围绕当前视口中心连续放大和缩小", () => {
     const zoomed = zoomViewport({ ...DEFAULT_VIEWPORT }, 0.8);
     expect(zoomed.maxFrequency).toBeLessThan(DEFAULT_VIEWPORT.maxFrequency);

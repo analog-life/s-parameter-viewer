@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { TraceId } from "../core/chart/model";
 import type { PlotLayout } from "../core/chart/layout";
 import {
@@ -81,7 +82,7 @@ export function mixedModeMapping(data: MixedModeData): string {
 
 function portOptions(portCount: number, selected: number): string {
   return Array.from({ length: portCount }, (_, index) => index + 1)
-    .map((port) => `<option value="${port}" ${port === selected ? "selected" : ""}>端口 ${port}</option>`)
+    .map((port) => `<option value="${port}" ${port === selected ? "selected" : ""}>${t("端口", "Port")} ${port}</option>`)
     .join("");
 }
 
@@ -93,18 +94,18 @@ export function pairingRowsMarkup(config: MixedModeConfig, portCount: number): s
       : `SE${config.ports.slice(0, index + 1).filter((entry) => entry.kind === "single").length}`;
     return `<div class="pairing-row" data-pairing-row="${index}">
       <span class="pairing-logical-id">${logicalLabel}</span>
-      <select class="pairing-kind" data-pairing-kind aria-label="第 ${index + 1} 行配置类型">
-        <option value="single" ${pair ? "" : "selected"}>单端</option>
-        <option value="pair" ${pair ? "selected" : ""}>差分对</option>
+      <select class="pairing-kind" data-pairing-kind aria-label="${t(`第 ${index + 1} 行配置类型`, `Configuration type for row ${index + 1}`)}">
+        <option value="single" ${pair ? "" : "selected"}>${t("单端", "Single-ended")}</option>
+        <option value="pair" ${pair ? "selected" : ""}>${t("差分对", "Differential pair")}</option>
       </select>
       <div class="pairing-physical-ports">
         ${pair ? `
-          <select data-pairing-positive aria-label="差分对正端">${portOptions(portCount, item.positive)}</select>
+          <select data-pairing-positive aria-label="${t("差分对正端", "Positive side of differential pair")}">${portOptions(portCount, item.positive)}</select>
           <span aria-hidden="true">+ / −</span>
-          <select data-pairing-negative aria-label="差分对负端">${portOptions(portCount, item.negative)}</select>
-        ` : `<select data-pairing-single aria-label="单端物理端口">${portOptions(portCount, item.port)}</select>`}
+          <select data-pairing-negative aria-label="${t("差分对负端", "Negative side of differential pair")}">${portOptions(portCount, item.negative)}</select>
+        ` : `<select data-pairing-single aria-label="${t("单端物理端口", "Single-ended physical port")}">${portOptions(portCount, item.port)}</select>`}
       </div>
-      <button class="pairing-remove" type="button" data-remove-pairing-row="${index}" aria-label="删除第 ${index + 1} 行" title="删除配置行" ${config.ports.length === 1 ? "disabled" : ""}><i data-lucide="x" aria-hidden="true"></i></button>
+      <button class="pairing-remove" type="button" data-remove-pairing-row="${index}" aria-label="${t(`删除第 ${index + 1} 行`, `Remove row ${index + 1}`)}" title="${t("删除配置行", "Remove configuration row")}" ${config.ports.length === 1 ? "disabled" : ""}><i data-lucide="x" aria-hidden="true"></i></button>
     </div>`;
   }).join("");
 }
@@ -123,7 +124,7 @@ export function readPairingConfig(container: HTMLElement): MixedModeConfig {
         negative: Number(row.querySelector<HTMLSelectElement>("[data-pairing-negative]")?.value),
       };
     }
-    throw new Error("配对配置行缺少有效类型。");
+    throw new Error(t("配对配置行缺少有效类型。", "The port configuration row has no valid type."));
   });
   return { ports };
 }

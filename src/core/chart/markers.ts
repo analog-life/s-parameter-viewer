@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import type { TraceId, TraceQuantity } from "./model";
 
 export type MarkerKind = "M" | "D" | "A" | "B";
@@ -5,7 +6,7 @@ export type MarkerKind = "M" | "D" | "A" | "B";
 export interface MarkerLocation {
   frequency: number;
   traceId: TraceId;
-  quantity: TraceQuantity;
+  quantity: TraceQuantity | "complex";
 }
 
 export interface ChartMarker extends MarkerLocation {
@@ -62,7 +63,7 @@ export function applyMarkerKey(
   if (kind === "A" || kind === "B") {
     const existing = next.markers.find((marker) => marker.kind === kind);
     const other = next.markers.find((marker) => marker.kind === (kind === "A" ? "B" : "A"));
-    if (kind === "B" && !other) throw new Error("请先按 A 创建起点，再按 B 创建配对终点。");
+    if (kind === "B" && !other) throw new Error(t("请先按 A 创建起点，再按 B 创建配对终点。", "Press A to create the start marker before pressing B."));
     if (existing) {
       Object.assign(existing, location);
       next.selectedMarkerId = existing.id;
@@ -88,7 +89,7 @@ export function applyMarkerKey(
   let pairId: number | null = null;
   if (kind === "D") {
     const reference = markerById(next, next.referenceMarkerId ?? next.selectedMarkerId);
-    if (!reference) throw new Error("请先按 M 创建标点，或选中一个已有标点，再按 D。");
+    if (!reference) throw new Error(t("请先按 M 创建标点，或选中一个已有标点，再按 D。", "Create a marker with M or select an existing marker before pressing D."));
     pairId = reference.id;
   }
   const serial = next.nextSerial[kind];
@@ -110,7 +111,7 @@ export function applyMarkerKey(
 export function moveMarker(collection: MarkerCollection, id: number, frequency: number): MarkerCollection {
   const next = copyCollection(collection);
   const marker = markerById(next, id);
-  if (!marker) throw new Error("找不到要移动的标点。");
+  if (!marker) throw new Error(t("找不到要移动的标点。", "The marker to move could not be found."));
   marker.frequency = frequency;
   return next;
 }

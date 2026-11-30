@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 export interface ChartRuler {
   id: number;
   frequency: number;
@@ -46,7 +47,7 @@ export function addRuler(collection: RulerCollection, frequency: number): RulerC
 export function moveRuler(collection: RulerCollection, id: number, frequency: number): RulerCollection {
   const next = copyCollection(collection);
   const ruler = rulerById(next, id);
-  if (!ruler) throw new Error("找不到要移动的标尺。");
+  if (!ruler) throw new Error(t("找不到要移动的标尺。", "The ruler to move could not be found."));
   ruler.frequency = frequency;
   return next;
 }

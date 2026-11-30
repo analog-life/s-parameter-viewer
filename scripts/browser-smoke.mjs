@@ -293,7 +293,9 @@ try {
   assert.match(await page.locator("#chart-1 svg").getAttribute("aria-label"), /史密斯圆/);
   assert.equal(await page.locator("#chart-1 [data-reflection-circle]").count(), 5);
   assert.deepEqual(await page.locator("#chart-1 [data-resistance-label]").allTextContents(), ["r=0", "r=0.2", "r=0.5", "r=1", "r=2", "r=5"]);
-  assert.equal(await page.locator("#chart-1 [data-reactance-label]").count(), 10);
+  assert.deepEqual(await page.locator("#chart-1 [data-reactance-label]").allTextContents(), [
+    "−0.2j", "+0.2j", "−0.5j", "+0.5j", "−1j", "+1j", "−2j", "+2j", "−5j", "+5j",
+  ]);
   assert.ok((await page.locator("#chart-1 [data-reflection-label]").allTextContents()).includes("|Γ|=0.6"));
   const smithPath = await page.locator('#chart-1 path[data-trace-path="S12"]').getAttribute("d");
   await page.locator("#chart-1 svg").hover({ position: { x: 160, y: 100 } });
@@ -737,10 +739,10 @@ try {
   const frequencyMin = page.locator('#chart-0 .axis-endpoint[data-axis="frequency"][data-bound="min"]');
   await frequencyMin.dblclick();
   assert.equal(await page.locator("#axis-range-dialog").isVisible(), true);
-  await page.locator("#axis-range-input").fill("0");
+  await page.locator("#axis-range-input").fill("-1");
   await page.locator('#axis-range-form .primary-button').click();
   assert.equal(await page.locator("#axis-range-dialog").isVisible(), true);
-  assert.match(await page.locator("#axis-range-error").textContent(), /频率必须大于 0/);
+  assert.match(await page.locator("#axis-range-error").textContent(), /频率不能小于 0/);
   assert.equal(await page.locator("#axis-range-input").getAttribute("aria-invalid"), "true");
   await page.locator("#axis-range-input").fill("500 M");
   await screenshot("axis-editor");
@@ -1006,8 +1008,10 @@ try {
 
   await page.locator("#file-input").setInputFiles(path.join(projectRoot, "tests/fixtures/too-many.s17p"));
   await page.waitForFunction(() => document.querySelector("#status-message")?.textContent === "打开 too-many.s17p 失败");
-  assert.match(await page.locator("#toast").textContent(), /最多支持 16 端口/);
+  await page.locator("#info-dialog").waitFor();
+  assert.match(await page.locator("#info-content").textContent(), /最多支持 16 端口/);
   assert.equal(await page.locator("#chart-0 svg path[data-trace-path]").count(), 6);
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
 
   async function standaloneTraceStrokes(source) {
     assert.doesNotMatch(source, /var\(--trace-/, "独立 SVG 不应包含未解析的曲线颜色变量");
@@ -1188,6 +1192,119 @@ try {
   assert.equal(await verticalFrequency(1), originalRulerFrequency);
   assert.doesNotMatch(await page.locator("#cursor-status").textContent(), /视图外/);
 
+  await page.locator("#file-input").setInputFiles({
+    name: "complex-marker.s1p",
+    mimeType: "text/plain",
+    buffer: Buffer.from("# GHz S RI R 50\n1 0 0\n4 0.6 0.8\n"),
+  });
+  await page.waitForFunction(() => document.querySelector("#status-message").textContent.startsWith("已加载 complex-marker.s1p"));
+  await selectMode("smith");
+  await page.locator("#display-mode").focus();
+  const smithPoint = await tracePointClient("S11", 0.5);
+  await page.mouse.move(smithPoint.x, smithPoint.y);
+  await page.keyboard.press("m");
+  const circleMarker = page.locator('#chart-0 [data-marker-id="1"]');
+  assert.ok(Math.abs(await markerFrequency(1) / 2e9 - 1) < 0.01, "圆图标点应沿线段插值得到频率");
+  assert.match(await circleMarker.textContent(), /[12]\.\d{2} GHz/);
+  const reading = (await circleMarker.locator("[data-marker-value]").textContent()).match(/^Re ([\d.]+) · Im ([\d.]+)$/);
+  assert.ok(reading && Math.abs(Number(reading[1]) - 0.3) < 0.004 && Math.abs(Number(reading[2]) - 0.4) < 0.004);
+  const circleFrequency = await markerFrequency(1);
+  await page.locator("#language-toggle").click();
+  assert.equal(await page.locator("html").getAttribute("lang"), "en");
+  assert.equal(await page.locator('[data-menu="file"]').textContent(), "File");
+  assert.equal(await page.locator('#display-mode option[value="smith"]').textContent(), "Smith chart");
+  assert.equal(await page.locator('[data-plot-title="0"]').evaluate(element => getComputedStyle(element, "::after").content), '"Active"');
+  assert.match(await page.locator("#status-message").textContent(), /Loaded complex-marker\.s1p/);
+  assert.match(await page.locator(".legend small").first().textContent(), /Port 1 reflection coefficient/);
+  assert.equal(await markerFrequency(1), circleFrequency, "切换语言应保留文件、图表模式与标点");
+  await selectMode("polar");
+  assert.equal(await markerFrequency(1), circleFrequency);
+  const polarPoint = await tracePointClient("S11", 0.75);
+  await page.mouse.move(polarPoint.x, polarPoint.y);
+  await page.keyboard.press("m");
+  assert.equal(await page.locator("#chart-0 .chart-marker").count(), 2);
+  await page.keyboard.press("q");
+  assert.match(await page.locator("#marker-dialog-title").textContent(), /Edit marker M2/);
+  assert.equal(await page.locator("#marker-value-field").isVisible(), false);
+  await page.locator("#marker-frequency").fill("3 GHz");
+  await page.locator('#marker-form .primary-button').click();
+  assert.equal(await markerFrequency(2), 3e9);
+  await page.keyboard.press("Delete");
+  assert.equal(await page.locator("#chart-0 .chart-marker").count(), 1);
+  await page.keyboard.press("u");
+  assert.equal(await markerFrequency(2), 3e9);
+  await selectMode("xy-db");
+  assert.equal(await page.locator("#chart-0 .chart-marker").count(), 0);
+  await selectMode("polar");
+  assert.equal(await markerFrequency(1), circleFrequency);
+  await page.setViewportSize({ width: 375, height: 812 });
+  const languageBounds = await page.locator("#language-toggle").boundingBox();
+  assert.ok(languageBounds.x >= 0 && languageBounds.x + languageBounds.width <= 375);
+  await page.locator("#theme-toggle").click();
+  assert.equal(await page.locator("html").getAttribute("data-effective-theme"), "dark");
+  assertContrast(await contrastMetrics());
+  await screenshot("mobile-polar-en-dark");
+  await page.reload();
+  await page.locator("#chart-0 svg").waitFor();
+  assert.equal(await page.locator("html").getAttribute("lang"), "en");
+  await page.locator('[data-menu="file"]').click();
+  await page.locator('#menu-file [data-action="preferences"]').click();
+  assert.equal(await page.locator("#preferences-title").textContent(), "Preferences");
+  assert.equal(await page.locator('input[name="language"][value="en"]').isChecked(), true);
+  await page.locator('input[name="language"][value="zh-CN"]').check();
+  assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+  assert.equal(await page.locator("#preferences-title").textContent(), "首选项");
+  await page.locator('#preferences-dialog .primary-button').click();
+
+  async function selectTouchstone(name, source) {
+    await page.locator("#file-input").setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from(source) });
+  }
+
+  await selectTouchstone("inferred.snp", await readFile(path.join(projectRoot, "tests/fixtures/three-port.s3p")));
+  await page.waitForFunction(() => document.querySelector("#status-message").textContent.startsWith("已加载 inferred.snp"));
+  assert.match(await page.locator("#dataset-description").textContent(), /3 物理端口/);
+  assert.ok((await page.locator("#chart-0 path[data-trace-path]").count()) > 0);
+
+  await selectTouchstone("network.ts", `[Version] 2.1
+# MHz S RI R 50
+[Number of Ports] 2
+[Two-Port Data Order] 12_21
+[Number of Frequencies] 2
+[Matrix Format] Lower
+[Reference] 50 75
+[Network Data]
+0 0.1 0 0.4 0 0.2 0
+100 0.2 0 0.5 0 0.3 0
+[End]`);
+  await page.waitForFunction(() => document.querySelector("#status-message").textContent.startsWith("已加载 network.ts"));
+  assert.match(await page.locator("#dataset-description").textContent(), /2 物理端口.*\[50, 75\] Ω/);
+  assert.match(await page.locator("#range-label").textContent(), /^0\.00 Hz/);
+  assert.equal(await page.locator("#chart-0 path[data-trace-path]").count(), 4);
+  await selectMode("xy-logdb");
+  assert.doesNotMatch(await page.locator('#chart-0 path[data-trace-path="S11"]').getAttribute("d"), /NaN|Infinity/);
+  await selectMode("xy-db");
+  assert.match(await page.locator("#range-label").textContent(), /^0\.00 Hz/);
+
+  await page.locator("#language-toggle").click();
+  const retainedDataset = await page.locator("#dataset-description").textContent();
+  const retainedChart = await page.locator("#chart-0").elementHandle();
+  await selectTouchstone("not-s.ts", "# MHz Y RI R 50\n1 0.1 0");
+  await page.locator("#info-dialog").waitFor();
+  assert.equal(await page.locator("#info-title").textContent(), "Could not open file");
+  assert.match(await page.locator("#info-content").textContent(), /not-s\.ts.*Y-parameters.*supports S-parameters/s);
+  assert.equal(await retainedChart.evaluate(element => element.isConnected), true);
+  assert.equal(await page.locator("#dataset-description").textContent(), retainedDataset);
+  assert.equal(await page.locator("#chart-0 path[data-trace-path]").count(), 4);
+  const errorBounds = await page.locator("#info-dialog").boundingBox();
+  assert.ok(errorBounds.x >= 0 && errorBounds.x + errorBounds.width <= 375);
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.locator("#language-toggle").click();
+  await selectTouchstone("truncated.snp", "# MHz S RI\n1 0.2 0 0.3 0");
+  await page.locator("#info-dialog").waitFor();
+  assert.match(await page.locator("#info-content").textContent(), /无法确定端口数.*矩阵/);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#info-dialog").isVisible(), false);
+
   const performance = await page.evaluate(() => ({
     resources: performance.getEntriesByType("resource").length,
     encodedBytes: performance.getEntriesByType("resource").reduce((sum, entry) => sum + entry.encodedBodySize, 0),
@@ -1206,7 +1323,7 @@ try {
     lightContrast,
     darkContrast,
     performance,
-    screenshots: ["single-light", "add-trace-dialog", "curve-controls", "layout-1x2", "layout-2x2", "xy-logdb", "xy-complex", "xy-magnitude-phase", "smith", "polar", "empty-plot", "mixed-dark", "three-port-curves", "balun-pairing", "balun-mixed", "four-port-mixed", "four-port-pairing", "four-port-curves", "adaptive-complex", "adaptive-magnitude", "axis-editor", "axis-locked", "view-range-menu", "menu-range-editor", "trace-search", "multiple-rulers", "ruler-overlap-readings", "marker-chain", "marker-pair", "marker-editor", "marker-value-editor", "panning", "box-zoom", "mobile-light", "mobile-menu", "mobile-range-editor", "mobile-marker-editor", "mobile-trace-search", "mobile-pairing"],
+    screenshots: ["single-light", "add-trace-dialog", "curve-controls", "layout-1x2", "layout-2x2", "xy-logdb", "xy-complex", "xy-magnitude-phase", "smith", "polar", "empty-plot", "mixed-dark", "three-port-curves", "balun-pairing", "balun-mixed", "four-port-mixed", "four-port-pairing", "four-port-curves", "adaptive-complex", "adaptive-magnitude", "axis-editor", "axis-locked", "view-range-menu", "menu-range-editor", "trace-search", "multiple-rulers", "ruler-overlap-readings", "marker-chain", "marker-pair", "marker-editor", "marker-value-editor", "panning", "box-zoom", "mobile-light", "mobile-menu", "mobile-range-editor", "mobile-marker-editor", "mobile-trace-search", "mobile-pairing", "mobile-polar-en-dark"],
   }, null, 2));
 } finally {
   await context.close();
