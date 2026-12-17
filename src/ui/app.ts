@@ -177,6 +177,7 @@ const shell = `
     </header>
 
     <div class="toolbar" role="toolbar" aria-label="图表工具">
+      <div class="toolbar-scroll">
       <div class="tool-group">
         ${toolButton("open", "folder-open", "打开 Touchstone 文件（Ctrl+O）")}
         ${toolButton("export", "download", "导出当前子图为 SVG（Ctrl+S）")}
@@ -225,6 +226,7 @@ const shell = `
       </div>
       <div class="toolbar-spacer"></div>
       <span id="data-mode" class="data-mode"></span>
+      </div>
       <div class="tool-group preferences-tools">
         <button id="language-toggle" class="tool-button" type="button" data-action="language">
           <i data-lucide="languages" aria-hidden="true"></i>
@@ -672,11 +674,11 @@ export function renderApp(root: HTMLElement): void {
       const label = traceLabel(id);
       const description = trace ? traceDescription(trace) : "";
       return `<span class="legend-item" data-trace-item="${id}">
-        <button type="button" class="trace-remove" data-plot-index="${plotIndex}" data-remove-trace="${id}" aria-label="${t(`从子图 ${plotIndex + 1} 删除 ${label}`, `Remove ${label} from plot ${plotIndex + 1}`)}" title="${t(`从当前子图删除 ${label}`, `Remove ${label} from the current plot`)}"><i data-lucide="x" aria-hidden="true"></i></button>
         <button type="button" class="trace-toggle" data-plot-index="${plotIndex}" data-trace="${id}" aria-pressed="true" title="${t(`显示或隐藏 ${label}（${description || label}）`, `Show or hide ${label} (${description || label})`)}">
           ${traceSwatch(id)}
           <span><strong>${label}</strong><small>${description}</small></span>
         </button>
+        <button type="button" class="trace-remove" data-plot-index="${plotIndex}" data-remove-trace="${id}" aria-label="${t(`从子图 ${plotIndex + 1} 删除 ${label}`, `Remove ${label} from plot ${plotIndex + 1}`)}" title="${t(`从当前子图删除 ${label}`, `Remove ${label} from the current plot`)}"><i data-lucide="x" aria-hidden="true"></i></button>
       </span>`;
     }).join("");
   }

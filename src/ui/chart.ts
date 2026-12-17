@@ -5,9 +5,9 @@ import {
   formatFrequency,
   formatLogFrequency,
   nearestComplexFrequency,
-  nearestFrequencyForValue,
-  quantityValue,
-  valueAtFrequency,
+  nearestXyFrequencyForValue,
+  xyCurveSamples,
+  xyValueAtFrequency,
   zoomViewport,
   type ChartViewport,
   type ComplexValue,
@@ -308,9 +308,12 @@ export class ChartView {
     const trace = this.traces.find((item) => item.id === marker.traceId);
     let valueLabel = "—";
     if (trace) {
-      const point = complexAtFrequency(trace, marker.frequency);
-      valueLabel = marker.quantity === "complex" ? this.complexMarkerReading(point)
-        : this.formatQuantity(quantityValue(point, marker.quantity), marker.quantity);
+      valueLabel = marker.quantity === "complex"
+        ? this.complexMarkerReading(complexAtFrequency(trace, marker.frequency))
+        : this.formatQuantity(
+          xyValueAtFrequency(trace, marker.frequency, marker.quantity, this.mode === "xy-logdb"),
+          marker.quantity,
+        );
     }
     return {
       id: marker.id,
@@ -357,13 +360,14 @@ export class ChartView {
     if (marker.quantity === "complex") throw new Error(t("圆图标点只能按频率定位。", "Enter a frequency to position a Smith or polar marker."));
     if (!Number.isFinite(target)) throw new Error(t("标点的值必须是有限数值。", "The marker value must be a finite number."));
     const { minFrequency, maxFrequency } = this.state.viewport;
-    const result = nearestFrequencyForValue(
+    const result = nearestXyFrequencyForValue(
       trace,
       marker.quantity,
       target,
       marker.frequency,
       minFrequency,
       maxFrequency,
+      this.mode === "xy-logdb",
     );
     if (result.frequency !== marker.frequency) {
       this.remember();
@@ -371,7 +375,10 @@ export class ChartView {
       this.render();
       this.callbacks.onChange();
     }
-    return { ...result, value: valueAtFrequency(trace, result.frequency, marker.quantity) };
+    return {
+      ...result,
+      value: xyValueAtFrequency(trace, result.frequency, marker.quantity, this.mode === "xy-logdb"),
+    };
   }
 
   rulerFrequency(id: number): number | null {
@@ -470,7 +477,7 @@ export class ChartView {
   }
 
   private pointFor(trace: Trace, frequency: number, quantity: TraceQuantity): { x: number; y: number; value: number } {
-    const value = valueAtFrequency(trace, frequency, quantity);
+    const value = xyValueAtFrequency(trace, frequency, quantity, this.mode === "xy-logdb");
     return { x: this.xForFrequency(frequency), y: this.yForQuantity(value, quantity), value };
   }
 
@@ -937,12 +944,12 @@ export class ChartView {
     parts.push(`<g clip-path="url(#${this.clipId})">`);
     const visibleTraces = this.visibleTraces();
     for (const trace of visibleTraces) {
-      const samples = logLog && trace.points[0]?.frequency === 0 ? trace.points.slice(1) : trace.points;
-      if (samples.length === 0) continue;
       for (const item of this.xySeries()) {
-        const points = samples.map((point) => ({
-          x: x(point.frequency),
-          y: item.phaseAxis ? phaseY(quantityValue(point, item.quantity)) : y(quantityValue(point, item.quantity)),
+        const samples = xyCurveSamples(trace, item.quantity, logLog);
+        if (samples.length === 0) continue;
+        const points = samples.map((sample) => ({
+          x: x(sample.frequency),
+          y: item.phaseAxis ? phaseY(sample.value) : y(sample.value),
         }));
         parts.push(`<path data-trace-path="${trace.id}" data-quantity="${item.quantity}" d="${pathFromPoints(points)}" fill="none" stroke="${colors.trace(trace.id)}" stroke-width="1.9" ${item.dashed ? 'stroke-dasharray="6 4"' : ""} stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`);
         if (points.length === 1) {
@@ -1081,11 +1088,18 @@ export class ChartView {
   }
 
   private reading(trace: Trace, frequency: number): string {
-    const point = complexAtFrequency(trace, frequency);
-    const complex = `${point.real.toFixed(3)} ${point.imag >= 0 ? "+" : "−"} ${Math.abs(point.imag).toFixed(3)}j`;
-    if ((this.mode === "xy-db" || this.mode === "xy-logdb")) return `${valueAtFrequency(trace, frequency).toFixed(2)} dB`;
-    if (this.mode === "xy-complex" || this.mode === "smith") return complex;
-    return `${quantityValue(point, "magnitude").toFixed(3)}  ∠ ${quantityValue(point, "phase").toFixed(1)}°`;
+    const logFrequency = this.mode === "xy-logdb";
+    if (this.mode === "xy-db" || this.mode === "xy-logdb") {
+      return `${xyValueAtFrequency(trace, frequency, "db", logFrequency).toFixed(2)} dB`;
+    }
+    if (this.mode === "xy-complex" || this.mode === "smith") {
+      const real = xyValueAtFrequency(trace, frequency, "real", logFrequency);
+      const imag = xyValueAtFrequency(trace, frequency, "imag", logFrequency);
+      return `${real.toFixed(3)} ${imag >= 0 ? "+" : "−"} ${Math.abs(imag).toFixed(3)}j`;
+    }
+    const magnitude = xyValueAtFrequency(trace, frequency, "magnitude", logFrequency);
+    const phase = xyValueAtFrequency(trace, frequency, "phase", logFrequency);
+    return `${magnitude.toFixed(3)}  ∠ ${phase.toFixed(1)}°`;
   }
 
   private visibleMarkerTrace(marker: ChartMarker): Trace | undefined {
@@ -1208,28 +1222,28 @@ export class ChartView {
   }
 
   private colors(): ChartColors {
-    const style = getComputedStyle(document.documentElement);
-    const read = (name: string): string => style.getPropertyValue(name).trim();
+    // Resolve var()/light-dark() tokens in the current theme so exported SVGs keep literal colors.
+    const probe = document.createElement("span");
+    probe.style.display = "none";
+    this.container.appendChild(probe);
     const resolve = (value: string): string => {
-      let current = value.trim();
-      for (let index = 0; index < 4; index += 1) {
-        const match = /^var\(\s*(--[^),\s]+)\s*\)$/.exec(current);
-        if (!match) return current;
-        const next = read(match[1]);
-        if (!next) return current;
-        current = next;
-      }
-      return current;
+      probe.style.color = value;
+      return getComputedStyle(probe).color;
     };
-    return {
+    const read = (name: string): string => resolve(`var(${name})`);
+    const colors: ChartColors = {
       background: read("--chart-bg"),
       panel: read("--surface-raised"),
       grid: read("--chart-grid"),
       axis: read("--chart-axis"),
       text: read("--text-primary"),
       muted: read("--text-secondary"),
-      trace: (id) => resolve(traceColor(id, document.documentElement.dataset.effectiveTheme === "dark")),
+      trace: (id) => {
+        const value = traceColor(id, document.documentElement.dataset.effectiveTheme === "dark");
+        return value.startsWith("var(") ? resolve(value) : value;
+      },
     };
+    return colors;
   }
 
   private handleWindowResize = (): void => {

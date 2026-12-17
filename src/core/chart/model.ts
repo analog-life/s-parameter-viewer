@@ -232,6 +232,124 @@ export function valueAtFrequency(
   return quantityValue(complexAtFrequency(trace, frequency), quantity);
 }
 
+export interface XYCurveSample {
+  frequency: number;
+  value: number;
+}
+
+/**
+ * 与 XY 绘图使用同一组采样：先把每个频点转换为显示量，对数频率轴跳过 0 Hz。
+ * 标记、标尺和命中检测都应基于这些采样和可见折线，而不是再次插值复数。
+ */
+export function xyCurveSamples(
+  trace: Trace,
+  quantity: TraceQuantity,
+  logFrequency = false,
+): XYCurveSample[] {
+  const points = logFrequency && trace.points[0]?.frequency === 0 ? trace.points.slice(1) : trace.points;
+  return points.map((point) => ({ frequency: point.frequency, value: quantityValue(point, quantity) }));
+}
+
+function frequencyPosition(left: number, right: number, frequency: number, logFrequency: boolean): number {
+  if (logFrequency) {
+    return (Math.log10(frequency) - Math.log10(left)) / (Math.log10(right) - Math.log10(left));
+  }
+  return (frequency - left) / (right - left);
+}
+
+/** 沿 XY 图实际绘制的相邻采样连线读取显示量，端点外与绘图一样钳制。 */
+export function xyValueAtFrequency(
+  trace: Trace,
+  frequency: number,
+  quantity: TraceQuantity,
+  logFrequency = false,
+): number {
+  const samples = xyCurveSamples(trace, quantity, logFrequency);
+  if (samples.length === 0) return Number.NaN;
+  if (frequency <= samples[0].frequency) return samples[0].value;
+  const last = samples[samples.length - 1];
+  if (frequency >= last.frequency) return last.value;
+
+  let low = 0;
+  let high = samples.length - 1;
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (samples[middle].frequency <= frequency) low = middle;
+    else high = middle;
+  }
+  const left = samples[low];
+  const right = samples[high];
+  return left.value
+    + (right.value - left.value) * frequencyPosition(left.frequency, right.frequency, frequency, logFrequency);
+}
+
+function interpolateAxisFrequency(
+  left: number,
+  right: number,
+  position: number,
+  logFrequency: boolean,
+): number {
+  if (position === 0) return left;
+  if (position === 1) return right;
+  if (logFrequency) return Math.exp(Math.log(left) + Math.log(right / left) * position);
+  return left + (right - left) * position;
+}
+
+/** 在当前频率范围内沿可见 XY 折线寻找等值点；频率轴设置决定交点位置。 */
+export function nearestXyFrequencyForValue(
+  trace: Trace,
+  quantity: TraceQuantity,
+  target: number,
+  referenceFrequency: number,
+  minimumFrequency = trace.points[0]?.frequency ?? 0,
+  maximumFrequency = trace.points.at(-1)?.frequency ?? 0,
+  logFrequency = false,
+): ValueSearchResult {
+  const samples = xyCurveSamples(trace, quantity, logFrequency);
+  if (samples.length === 0 || !Number.isFinite(target)) {
+    return { frequency: minimumFrequency, matched: false };
+  }
+  const minimum = Math.max(minimumFrequency, samples[0].frequency);
+  const maximum = Math.min(maximumFrequency, samples[samples.length - 1].frequency);
+  if (minimum > maximum) return { frequency: minimumFrequency, matched: false };
+
+  const candidates: number[] = [];
+  const tolerance = Math.max(1, Math.abs(target)) * 1e-7;
+  const addCandidate = (frequency: number): void => {
+    const value = xyValueAtFrequency(trace, frequency, quantity, logFrequency);
+    if (Math.abs(value - target) <= tolerance) candidates.push(frequency);
+  };
+
+  for (const sample of samples) {
+    if (sample.frequency >= minimum && sample.frequency <= maximum
+      && Math.abs(sample.value - target) <= tolerance) {
+      candidates.push(sample.frequency);
+    }
+  }
+  addCandidate(minimum);
+  addCandidate(maximum);
+
+  for (let index = 0; index < samples.length - 1; index += 1) {
+    const left = samples[index];
+    const right = samples[index + 1];
+    if (right.frequency < minimum || left.frequency > maximum) continue;
+    const leftDelta = left.value - target;
+    const rightDelta = right.value - target;
+    if (!(Math.sign(leftDelta) === -Math.sign(rightDelta))) continue;
+    const frequency = interpolateAxisFrequency(
+      left.frequency,
+      right.frequency,
+      leftDelta / (leftDelta - rightDelta),
+      logFrequency,
+    );
+    if (frequency >= minimum && frequency <= maximum) candidates.push(frequency);
+  }
+
+  if (candidates.length === 0) return { frequency: minimum, matched: false };
+  candidates.sort((a, b) => Math.abs(a - referenceFrequency) - Math.abs(b - referenceFrequency));
+  return { frequency: candidates[0], matched: true };
+}
+
 /** Project onto the part of the complex trace visible inside the unit circle. */
 export function nearestComplexFrequency(
   trace: Trace,

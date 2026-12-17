@@ -159,8 +159,17 @@ async function contrastMetrics() {
       const second = luminance(toRgb(background));
       return Number(((Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05)).toFixed(2));
     };
-    const style = getComputedStyle(document.documentElement);
-    const read = (name) => style.getPropertyValue(name).trim();
+    // Custom properties may contain var()/light-dark(); resolve them through a probe element.
+    const read = (name) => {
+      const probe = document.createElement("span");
+      probe.style.color = `var(${name})`;
+      probe.style.position = "absolute";
+      probe.style.visibility = "hidden";
+      document.body.appendChild(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    };
     const surface = read("--surface-raised");
     const chart = read("--chart-bg");
     return {
@@ -1304,6 +1313,25 @@ try {
   assert.match(await page.locator("#info-content").textContent(), /无法确定端口数.*矩阵/);
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#info-dialog").isVisible(), false);
+
+  // XY 标记必须落在实际绘制的折线上；相反相位的两个频点在复数插值下会得到错误读数。
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await selectTouchstone("xy-alignment.s1p", "# GHz S RI R 50\n1 1 0\n2 -1 0\n");
+  await page.waitForFunction(() => document.querySelector("#status-message").textContent.startsWith("已加载 xy-alignment.s1p"));
+  await selectMode("xy-db");
+  await page.locator("#display-mode").focus();
+  const alignedPoint = await tracePointClient("S11", 0.5);
+  await page.mouse.move(alignedPoint.x, alignedPoint.y);
+  await page.keyboard.press("m");
+  assert.equal(await page.locator("#chart-0 [data-marker-id]").count(), 1);
+  assert.match(await page.locator('#chart-0 [data-marker-id="1"] [data-marker-value]').textContent(), /^0\.00 dB$/);
+  const alignment = await page.evaluate(() => {
+    const path = document.querySelector('#chart-0 path[data-trace-path="S11"]');
+    const marker = document.querySelector('#chart-0 [data-marker-id="1"] .marker-point');
+    const point = path.getPointAtLength(path.getTotalLength() * 0.5);
+    return { pathY: point.y, markerY: Number(marker.getAttribute("cy")) };
+  });
+  assert.ok(Math.abs(alignment.markerY - alignment.pathY) < 0.5, "XY 标点应位于实际绘制的曲线上");
 
   const performance = await page.evaluate(() => ({
     resources: performance.getEntriesByType("resource").length,

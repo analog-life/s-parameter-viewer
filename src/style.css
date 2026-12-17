@@ -1,26 +1,25 @@
 :root {
   --font-ui: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
   --font-numeric: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
-  --primitive-copper: oklch(0.58 0.12 52);
-  --primitive-teal: oklch(0.62 0.1 205);
-  --surface-app: oklch(0.975 0.006 240);
-  --surface-chrome: oklch(0.955 0.008 240);
-  --surface-raised: oklch(0.99 0.004 240);
-  --surface-hover: oklch(0.925 0.012 240);
-  --surface-active: oklch(0.9 0.025 65);
-  --text-primary: oklch(0.25 0.02 250);
-  --text-secondary: oklch(0.48 0.018 250);
-  --border-subtle: oklch(0.86 0.012 240);
-  --border-strong: oklch(0.74 0.016 240);
-  --accent: var(--primitive-copper);
-  --accent-contrast: oklch(0.985 0.008 80);
-  --focus: oklch(0.58 0.13 240);
-  --chart-bg: oklch(0.99 0.004 240);
-  --chart-grid: oklch(0.9 0.01 240);
-  --chart-axis: oklch(0.76 0.014 240);
-  --trace-s11: var(--primitive-copper);
-  --trace-s21: var(--primitive-teal);
-  --shadow-menu: 0 12px 32px oklch(0.2 0.02 250 / 0.16);
+  color-scheme: light dark;
+  --surface-app: var(--bg, light-dark(#f4f7fb, #141a21));
+  --surface-raised: var(--bg-elev, light-dark(#fff, #191f28));
+  --surface-chrome: var(--surface-raised);
+  --surface-active: light-dark(#eaf1ff, #153934);
+  --surface-hover: light-dark(#f4f7fb, #232d39);
+  --text-primary: var(--text, light-dark(#1b283c, #e3eaf0));
+  --text-secondary: var(--text-2, light-dark(#566981, #a2b1c4));
+  --border-subtle: var(--border, light-dark(#e0e6ef, #2c3845));
+  --border-strong: color-mix(in srgb, var(--border-subtle) 65%, var(--text-secondary));
+  --accent: light-dark(#205fea, #55dfbd);
+  --accent-contrast: light-dark(white, #10151c);
+  --focus: var(--accent);
+  --chart-bg: var(--canvas, light-dark(#fdfefe, #10151c));
+  --chart-grid: var(--grid, light-dark(#e7ecf3, #24303d));
+  --shadow-menu: 0 12px 32px light-dark(#18263b24, #0006);
+  --chart-axis: var(--border-strong);
+  --trace-s11: var(--s11, light-dark(#15828b, #82aaff));
+  --trace-s21: var(--accent);
   color: var(--text-primary);
   background: var(--surface-app);
   font-family: var(--font-ui);
@@ -28,47 +27,8 @@
   text-rendering: optimizeLegibility;
 }
 
-:root[data-effective-theme="dark"] {
-  --primitive-copper: oklch(0.73 0.12 58);
-  --primitive-teal: oklch(0.75 0.09 195);
-  --surface-app: oklch(0.19 0.015 250);
-  --surface-chrome: oklch(0.22 0.016 250);
-  --surface-raised: oklch(0.255 0.017 250);
-  --surface-hover: oklch(0.3 0.018 250);
-  --surface-active: oklch(0.34 0.035 60);
-  --text-primary: oklch(0.92 0.01 240);
-  --text-secondary: oklch(0.72 0.018 245);
-  --border-subtle: oklch(0.34 0.018 250);
-  --border-strong: oklch(0.45 0.02 250);
-  --accent-contrast: oklch(0.2 0.025 55);
-  --focus: oklch(0.76 0.11 230);
-  --chart-bg: oklch(0.215 0.014 250);
-  --chart-grid: oklch(0.32 0.015 250);
-  --chart-axis: oklch(0.43 0.02 250);
-  --shadow-menu: 0 12px 32px oklch(0.08 0.015 250 / 0.45);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-effective-theme="light"]) {
-    --primitive-copper: oklch(0.73 0.12 58);
-    --primitive-teal: oklch(0.75 0.09 195);
-    --surface-app: oklch(0.19 0.015 250);
-    --surface-chrome: oklch(0.22 0.016 250);
-    --surface-raised: oklch(0.255 0.017 250);
-    --surface-hover: oklch(0.3 0.018 250);
-    --surface-active: oklch(0.34 0.035 60);
-    --text-primary: oklch(0.92 0.01 240);
-    --text-secondary: oklch(0.72 0.018 245);
-    --border-subtle: oklch(0.34 0.018 250);
-    --border-strong: oklch(0.45 0.02 250);
-    --accent-contrast: oklch(0.2 0.025 55);
-    --focus: oklch(0.76 0.11 230);
-    --chart-bg: oklch(0.215 0.014 250);
-    --chart-grid: oklch(0.32 0.015 250);
-    --chart-axis: oklch(0.43 0.02 250);
-    --shadow-menu: 0 12px 32px oklch(0.08 0.015 250 / 0.45);
-  }
-}
+:root[data-effective-theme="light"] { color-scheme: light; }
+:root[data-effective-theme="dark"] { color-scheme: dark; }
 
 * {
   box-sizing: border-box;
@@ -155,13 +115,12 @@ button:disabled {
   width: 26px;
   height: 26px;
   border-radius: 6px;
-  color: var(--accent-contrast);
-  background: var(--accent);
+  color: var(--accent);
 }
 
 .app-symbol svg {
-  width: 17px;
-  height: 17px;
+  width: 24px;
+  height: 24px;
 }
 
 .menus {
@@ -281,6 +240,10 @@ button:disabled {
   scrollbar-width: thin;
 }
 
+.toolbar-scroll {
+  display: contents;
+}
+
 .tool-group {
   display: flex;
   flex: 0 0 auto;
@@ -312,7 +275,7 @@ button:disabled {
 }
 
 .tool-button[aria-pressed="true"]:not(.theme-toggle) {
-  border-color: color-mix(in oklch, var(--accent) 30%, var(--border-subtle));
+  border-color: transparent;
   color: var(--accent);
   background: var(--surface-active);
 }
@@ -380,7 +343,7 @@ button:disabled {
 .workspace {
   min-width: 0;
   min-height: 0;
-  padding: 12px;
+  padding: 0;
 }
 
 .plot-panel {
@@ -390,10 +353,8 @@ button:disabled {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  position: relative;
   background: var(--chart-bg);
-  box-shadow: 0 2px 8px oklch(0.2 0.02 250 / 0.04);
 }
 
 .plot-heading {
@@ -403,8 +364,7 @@ button:disabled {
   justify-content: space-between;
   min-height: 74px;
   padding: 12px 18px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-raised);
+  background: var(--chart-bg);
 }
 
 .plot-title-line {
@@ -460,13 +420,13 @@ button:disabled {
   padding: 6px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
-  background: transparent;
+  background: var(--surface-hover);
   text-align: left;
   transition: background-color 140ms ease-out, opacity 140ms ease-out;
 }
 
 .legend-item:hover {
-  background: var(--surface-hover);
+  background: var(--surface-active);
 }
 
 .legend-item[aria-pressed="false"] {
@@ -539,7 +499,7 @@ button:disabled {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: var(--text-primary);
+  color: var(--accent);
   font-family: var(--font-numeric);
   text-align: center;
   text-overflow: ellipsis;
@@ -817,13 +777,30 @@ dialog form,
   }
 
   .toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 4px;
     padding: 4px 7px;
+    overflow: hidden;
+  }
+
+  .toolbar-scroll {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
   }
 
   .tool-button {
     width: 44px;
     height: 44px;
+  }
+
+  .preferences-tools {
+    position: static;
   }
 
   .workspace {
@@ -918,20 +895,8 @@ dialog form,
 
 /* 多子图工作台 */
 :root {
-  --trace-s12: oklch(0.54 0.13 255);
-  --trace-s22: oklch(0.5 0.12 150);
-}
-
-:root[data-effective-theme="dark"] {
-  --trace-s12: oklch(0.76 0.11 250);
-  --trace-s22: oklch(0.76 0.13 150);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-effective-theme="light"]) {
-    --trace-s12: oklch(0.76 0.11 250);
-    --trace-s22: oklch(0.76 0.13 150);
-  }
+  --trace-s12: light-dark(#9b4bba, #e49eff);
+  --trace-s22: light-dark(#ae580e, #ffbb73);
 }
 
 select {
@@ -951,16 +916,16 @@ select:focus-visible {
   align-items: center;
   height: 38px;
   padding-left: 10px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
   border-radius: 6px;
   color: var(--text-secondary);
-  background: var(--surface-raised);
+  background: var(--surface-hover);
   transition: border-color 140ms ease-out, background-color 140ms ease-out;
 }
 
 .display-control:hover,
 .display-control:focus-within {
-  border-color: var(--border-strong);
+  border-color: var(--border-subtle);
   background: var(--surface-hover);
 }
 
@@ -1234,9 +1199,9 @@ select:focus-visible {
 /* 子图曲线管理 */
 .subplot .legend-item {
   display: flex;
-  gap: 2px;
+  gap: 4px;
   align-items: center;
-  padding: 2px 7px 2px 3px;
+  padding: 2px 3px 2px 7px;
 }
 
 .trace-remove,
@@ -1254,31 +1219,17 @@ select:focus-visible {
 .trace-remove {
   width: 32px;
   height: 32px;
-  border-radius: 50%;
-}
-
-.trace-remove::before {
-  position: absolute;
-  width: 19px;
-  height: 19px;
-  border: 1px solid var(--border-strong);
-  border-radius: 50%;
-  content: "";
-  transition: border-color 140ms ease-out, background-color 140ms ease-out;
+  border-radius: 4px;
 }
 
 .trace-remove svg {
   position: relative;
-  width: 11px;
-  height: 11px;
+  width: 14px;
+  height: 14px;
 }
 
 .trace-remove:hover {
   color: var(--accent);
-}
-
-.trace-remove:hover::before {
-  border-color: var(--accent);
   background: var(--surface-active);
 }
 
@@ -1771,4 +1722,23 @@ select:focus-visible {
   .dialog-actions.marker-actions button {
     min-height: 44px;
   }
+}
+
+/* A single chart shares the title row with its trace controls. */
+.plot-grid[data-layout="1"] { padding: 0; grid-template-rows: minmax(0, 1fr); }
+.plot-grid[data-layout="1"] .subplot { border: none; border-radius: 0; box-shadow: none; }
+@media (min-width: 1000px) {
+  .plot-grid[data-layout="1"] .legend { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; justify-content: flex-start; }
+  .plot-panel:has(.plot-grid[data-layout="1"]) .selection-hint,
+  .plot-grid[data-layout="1"] .subplot-select { display: none; }
+  .plot-panel:has(.plot-grid[data-layout="1"]) .plot-title-group { max-width: 48%; overflow-wrap: anywhere; }
+  .plot-grid[data-layout="1"] .subplot-heading {
+    position: absolute;
+    top: 7px;
+    right: 14px;
+    max-width: 48%;
+    border: none;
+    background: transparent;
+  }
+  .plot-grid[data-layout="1"] .subplot { grid-template-rows: minmax(0, 1fr); }
 }
