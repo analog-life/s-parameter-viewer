@@ -1035,7 +1035,7 @@ export function renderApp(root: HTMLElement): void {
         )}</p>`;
     } else {
       title.textContent = shellLabel("关于 S 参数阅读器");
-      content.innerHTML = `<div class="about-product"><span class="app-symbol"><i data-lucide="activity" aria-hidden="true"></i></span><strong>${shellLabel("S 参数阅读器")}</strong><span>1.0.1 · ${t("本地解析", "Local processing")}</span></div>
+      content.innerHTML = `<div class="about-product"><span class="app-symbol"><i data-lucide="activity" aria-hidden="true"></i></span><strong>${shellLabel("S 参数阅读器")}</strong><span>1.0.2 · ${t("本地解析", "Local processing")}</span></div>
         <p>${t(
           "在本地查看 1–16 端口的 Touchstone 1.x 和 2.x S 参数，支持 RI、MA、DB 数据格式以及端口配对和混合模变换。",
           "View 1–16 port Touchstone 1.x and 2.x S-parameters locally in RI, MA or DB format. Configure port pairs and calculate mixed-mode S-parameters.",
